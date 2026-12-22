@@ -6,6 +6,7 @@ from io import BytesIO
 import pandas as pd
 import streamlit as st
 
+from bizlens.core.drilldown import apply_drilldown_filters
 from bizlens.core.i18n import tr
 from bizlens.core.local_config import (
     DEFAULT_AI_CONFIG,
@@ -965,6 +966,62 @@ with st.expander(exp_title, expanded=show_refinery_open, icon=":material/build:"
             icon=":material/storage:",
             width="stretch",
         )
+
+
+# ----------------------------------------------------------------------
+# Drill-down filters: slice by dimension values / date range, then the
+# whole pipeline below re-runs on the subset.
+# ----------------------------------------------------------------------
+_pre_schema = SmartSchemaMapper.infer(df)
+_drill_dims = [d for d in _pre_schema.dimensions if df[d].nunique(dropna=True) <= 30][:3]
+with st.expander(
+    tr(lang, "🔍 下钻筛选（按维度/日期切片后重新分析）", "🔍 Drill-down Filters (slice, then re-analyze)"),
+    expanded=False,
+):
+    _value_filters: dict[str, list] = {}
+    if _drill_dims:
+        _cols = st.columns(len(_drill_dims))
+        for _i, _dim in enumerate(_drill_dims):
+            with _cols[_i]:
+                _options = sorted(df[_dim].dropna().unique().tolist(), key=str)
+                _value_filters[_dim] = st.multiselect(
+                    tr(lang, f"筛选 {_dim}（空选=全部）", f"Filter {_dim} (empty = all)"),
+                    options=_options,
+                    default=[],
+                    key=f"drill_{dataset_name}_{_dim}",
+                )
+    _date_start = _date_end = None
+    if _pre_schema.timestamp:
+        _parsed = pd.to_datetime(df[_pre_schema.timestamp], errors="coerce").dropna()
+        if not _parsed.empty:
+            _d1, _d2 = st.columns(2)
+            with _d1:
+                _date_start = st.date_input(
+                    tr(lang, "开始日期", "Start Date"),
+                    value=_parsed.min().date(),
+                    key=f"drill_{dataset_name}_start",
+                )
+            with _d2:
+                _date_end = st.date_input(
+                    tr(lang, "结束日期", "End Date"),
+                    value=_parsed.max().date(),
+                    key=f"drill_{dataset_name}_end",
+                )
+    _filtered = apply_drilldown_filters(
+        df, _value_filters, _pre_schema.timestamp, _date_start, _date_end
+    )
+    if len(_filtered) == 0:
+        st.warning(tr(lang, "筛选后没有数据，请放宽条件。", "No rows match the filters; please widen them."))
+        st.stop()
+    if len(_filtered) < len(df):
+        st.caption(
+            tr(
+                lang,
+                f"下钻筛选生效：{len(df):,} 行 → {len(_filtered):,} 行，下方分析基于筛选后数据。",
+                f"Drill-down active: {len(df):,} → {len(_filtered):,} rows; analysis below uses the subset.",
+            )
+        )
+        df = _filtered
 
 # ----------------------------------------------------------------------
 # Step 2: Confirm Semantic Field Mapping (Enhanced with Active Skill Hints)

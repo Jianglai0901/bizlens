@@ -146,6 +146,8 @@ save_html_report(report, "orders_report.html", offline_bundle=True)
 ## 📚 数据分析师面试指南
 
 如果你正在准备**数据分析师 / 商业分析师 / 产品增长分析师**面试，请务必阅读仓库内置的专项文档：
+👉 **[docs/BENCHMARK.md](docs/BENCHMARK.md)**（与 fg-data-profiling 同数据集基准对比，含诚实结论）
+
 👉 **[docs/INTERVIEW_GUIDE.md](docs/INTERVIEW_GUIDE.md)**（内含简历 STAR 项目写法模板、各业务模型口径公式详解及 6 大高频深水区追问满分回答）。
 
 ---
