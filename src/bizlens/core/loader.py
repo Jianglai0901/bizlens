@@ -36,21 +36,47 @@ def load_dataset(
             source.seek(0)
         raw_bytes = source.read()
 
+    if not raw_bytes.strip():
+        raise ValueError(f"文件为空（0 字节或只有空白）: {display_name}，请确认选对了文件")
     df = _parse_bytes(raw_bytes, suffix)
     df = _clean_columns(df)
+    if df.shape[1] == 0:
+        raise ValueError(f"未解析出任何数据列: {display_name}，请确认文件是标准表格")
+    if len(df) == 0:
+        raise ValueError(f"文件只有表头、没有数据行: {display_name}，无可分析的数据")
     return df, display_name
 
 
 def _parse_bytes(raw_bytes: bytes, suffix: str) -> pd.DataFrame:
     if suffix in (".parquet", ".pq"):
-        return pd.read_parquet(BytesIO(raw_bytes))
+        try:
+            return pd.read_parquet(BytesIO(raw_bytes))
+        except Exception as exc:  # noqa: BLE001
+            raise ValueError(f"Parquet 文件损坏或格式不正确，无法解析: {exc}") from exc
     if suffix in (".xlsx", ".xls"):
-        return pd.read_excel(BytesIO(raw_bytes))
+        try:
+            return pd.read_excel(BytesIO(raw_bytes))
+        except Exception as exc:  # noqa: BLE001
+            raise ValueError(
+                f"Excel 文件损坏或格式不正确（常见于把 .csv 改后缀成 .xlsx），无法解析: {exc}"
+            ) from exc
 
+    # Delimiter sniffing: European Excel exports use ';', some tools use
+    # tabs/pipes.  Parsing those as comma yields one useless column.
+    sep = ","
+    try:
+        head = raw_bytes[:8192].decode("utf-8", errors="ignore")
+        first = next((ln for ln in head.splitlines() if ln.strip()), "")
+        counts = {d: first.count(d) for d in [",", ";", "\t", "|"]}
+        best = max(counts, key=counts.get)
+        if counts[best] > 0:
+            sep = best
+    except Exception:  # noqa: BLE001
+        pass
     last_err: Exception | None = None
     for enc in CSV_ENCODINGS:
         try:
-            return pd.read_csv(BytesIO(raw_bytes), encoding=enc, low_memory=False)
+            return pd.read_csv(BytesIO(raw_bytes), encoding=enc, sep=sep, low_memory=False)
         except Exception as exc:  # noqa: BLE001
             last_err = exc
     raise ValueError(f"无法解析 CSV 文件，尝试编码均失败: {last_err}")

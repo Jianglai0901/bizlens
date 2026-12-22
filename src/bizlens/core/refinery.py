@@ -509,8 +509,8 @@ class SmartDataRefinery:
             if suffix in IGNORED_EXTENSIONS:
                 skipped.append(SkippedFileRecord(name=item.name, reason=f"非表格代码/模型文件 ({suffix})，已自动过滤"))
                 continue
-            if len(item.content) < 25:
-                skipped.append(SkippedFileRecord(name=item.name, reason="空文件或字节过短，已跳过"))
+            if len(item.content.strip()) == 0:
+                skipped.append(SkippedFileRecord(name=item.name, reason="空文件，已跳过"))
                 continue
 
             # Standard binary formats

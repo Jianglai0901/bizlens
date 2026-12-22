@@ -106,13 +106,21 @@ def analyze_cmd(
 ) -> None:
     """对本地 CSV / Excel / Parquet 或原始杂乱文件夹/.zip 包执行自动规整与一键商业分析。"""
     norm_lang = "en" if lang.strip().lower().startswith("en") else "zh"
-    if file_path.is_dir() or file_path.suffix.lower() not in (".csv", ".xlsx", ".xls", ".parquet"):
-        df, _, name = refine_path_to_dataframe(file_path)
-    else:
-        df, name = load_dataset(file_path)
+    try:
+        if file_path.is_dir() or file_path.suffix.lower() not in (".csv", ".xlsx", ".xls", ".parquet"):
+            df, _, name = refine_path_to_dataframe(file_path)
+        else:
+            df, name = load_dataset(file_path)
+    except Exception as exc:  # noqa: BLE001 - friendly CLI error, no traceback
+        console.print(f"[bold red]❌ 无法读取数据文件 {file_path}: {exc}[/bold red]")
+        raise typer.Exit(code=1) from None
     schema = None
     if mapping is not None:
-        schema = SchemaMapping.from_dict(json.loads(mapping.read_text(encoding="utf-8")))
+        try:
+            schema = SchemaMapping.from_dict(json.loads(mapping.read_text(encoding="utf-8")))
+        except Exception as exc:  # noqa: BLE001 - friendly CLI error, no traceback
+            console.print(f"[bold red]❌ 字段映射文件无效 {mapping}: {exc}[/bold red]")
+            raise typer.Exit(code=1) from None
     report = run_one_click_analysis(df, dataset_name=name, schema=schema, lang=norm_lang)
     if save_mapping is not None:
         save_mapping.parent.mkdir(parents=True, exist_ok=True)
@@ -130,7 +138,11 @@ def refine_cmd(
     neg9_as_na: bool = typer.Option(False, "--neg9-na", help="是否将 -9 / -9.0 / -999 识别为缺失值"),
 ) -> None:
     """【中间规整工具】将杂乱的 UCI 文件夹 / .zip / 无表头 .data + .names 一键清洗合并为标准目标 CSV/Parquet。"""
-    df, res, _ = refine_path_to_dataframe(input_path, treat_negative_nine_as_na=neg9_as_na)
+    try:
+        df, res, _ = refine_path_to_dataframe(input_path, treat_negative_nine_as_na=neg9_as_na)
+    except Exception as exc:  # noqa: BLE001
+        console.print(f"[bold red]❌ 无法规整数据 {input_path}: {exc}[/bold red]")
+        raise typer.Exit(code=1) from None
     output.parent.mkdir(parents=True, exist_ok=True)
     if output.suffix.lower() in (".parquet", ".pq"):
         df.to_parquet(output, index=False)

@@ -16,7 +16,7 @@ from bizlens.insights.llm_advisor import build_offline_executive_summary
 
 def _df_to_markdown_grid(df: pd.DataFrame, max_rows: int = 15) -> str:
     """Convert DataFrame to standard GitHub-Flavored Markdown table."""
-    sub = df.head(max_rows).astype(object).fillna("-")
+    sub = df.head(max_rows).astype(object).where(lambda d: d.notna(), "-")
     cols = [str(c) for c in sub.columns]
     header = "| " + " | ".join(cols) + " |"
     sep = "| " + " | ".join(["---"] * len(cols)) + " |"
@@ -159,7 +159,7 @@ def render_docx_bytes(report: AnalysisReport) -> bytes:
 
         for t_name, t_df in sec.tables.items():
             doc.add_heading(t_name, level=3)
-            preview = t_df.head(12).astype(object).fillna("-")
+            preview = t_df.head(12).astype(object).where(lambda d: d.notna(), "-")
             tbl = doc.add_table(rows=1, cols=len(preview.columns))
             tbl.style = "Table Grid"
             hdr_cells = tbl.rows[0].cells

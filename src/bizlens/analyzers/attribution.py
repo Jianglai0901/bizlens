@@ -9,7 +9,7 @@ import plotly.graph_objects as go
 
 from bizlens.core.i18n import tr
 from bizlens.core.models import AnalysisSection, InsightCard, SchemaMapping
-from bizlens.core.dates import parse_datetime_series
+from bizlens.core.dates import parse_datetime_series, safe_span_days
 
 
 PLOTLY_TEMPLATE = "plotly_white"
@@ -35,7 +35,7 @@ def run_attribution_analysis(
         # All-missing / all-zero metric: a trend of zeros is not a finding.
         return None
 
-    span_days = (work["_dt"].max() - work["_dt"].min()).days
+    span_days = safe_span_days(work["_dt"])
     if span_days >= 75:
         freq_zh, freq_en = "月度", "Monthly"
         work["_period"] = work["_dt"].dt.to_period("M").astype(str)
@@ -321,7 +321,7 @@ def run_attribution_analysis(
             tr(lang, "基期总额", "Baseline Total"): f"{prev_total:,.2f}",
             tr(lang, "当期总额", "Current Total"): f"{curr_total:,.2f}",
             tr(lang, "当期环比变动", "PoP Change"): f"{total_pct:+.2f}%",
-            tr(lang, "首要归因维度", "Top Driver Dim"): best_dim or tr(lang, "无", "None"),
+            tr(lang, "首要归因维度", "Top Driver Dim"): best_dim or tr(lang, "无可用维度", "N/A"),
         },
         tables=tables,
         figures=figures,

@@ -1277,11 +1277,20 @@ ai_btn_label = (
     else tr(lang, "生成 AI 顾问报告", "Generate AI Report")
 )
 
+offline_html = st.checkbox(
+    tr(
+        lang,
+        "HTML 内嵌离线 Plotly（断网可看，约 4.8MB；取消则走 CDN，文件小很多但需联网）",
+        "Embed offline Plotly in HTML (~4.8MB, works offline; uncheck for CDN, much smaller but needs internet)",
+    ),
+    value=True,
+    key="offline_html_toggle",
+)
 dl_c1, dl_c2, dl_c3, dl_c4, dl_c5 = st.columns([1.4, 1.15, 1.15, 1.15, 1.45])
 with dl_c1:
     st.download_button(
         tr(lang, "一键下载全套交付包 (.zip)", "Download Full Bundle (.zip)"),
-        data=build_all_in_one_zip(report, offline_html=True),
+        data=build_all_in_one_zip(report, offline_html=offline_html),
         file_name=f"{dataset_name}_BizLens_Full_Deliverables_{lang}.zip",
         mime="application/zip",
         type="primary",
@@ -1291,7 +1300,7 @@ with dl_c1:
 with dl_c2:
     st.download_button(
         tr(lang, "导出离线 HTML", "Interactive HTML"),
-        data=render_html_report(report, offline_bundle=True).encode("utf-8"),
+        data=render_html_report(report, offline_bundle=offline_html).encode("utf-8"),
         file_name=f"{dataset_name}_interactive_report_{lang}.html",
         mime="text/html",
         icon=":material/html:",

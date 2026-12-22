@@ -15,6 +15,24 @@ PLOTLY_TEMPLATE = "plotly_white"
 def run_quality_analysis(df: pd.DataFrame, schema: SchemaMapping, lang: str = "zh") -> AnalysisSection:
     """Audit dataset completeness, duplicates, IQR outliers, and numeric correlations."""
     n_rows, n_cols = df.shape
+    if n_cols == 0:
+        return AnalysisSection(
+            key="quality",
+            title=tr(lang, "🩺 数据质量体检", "🩺 Data Quality Audit"),
+            description=tr(lang, "空数据集，无可分析字段。", "Empty dataset: no columns to analyse."),
+            summary_kpis={tr(lang, "总记录行数", "Rows"): f"{n_rows:,}",
+                          tr(lang, "字段总数", "Columns"): 0},
+            insights=[InsightCard(
+                module=tr(lang, "数据质量体检", "Data Quality Audit"),
+                title=tr(lang, "数据集为空", "Dataset is empty"),
+                finding=tr(lang, "未检测到任何字段，请确认文件内容与表头是否正确。",
+                           "No columns detected; please check the file and its header row."),
+                root_cause=tr(lang, "文件为空或表头缺失。", "The file is empty or has no header."),
+                action=tr(lang, "重新导出带表头的数据文件后再分析。",
+                          "Re-export the data with a header row and retry."),
+                severity="warning",
+            )],
+        )
     total_cells = max(1, n_rows * n_cols)
     total_missing = int(df.isna().sum().sum())
     missing_rate = total_missing / total_cells

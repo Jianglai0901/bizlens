@@ -47,8 +47,44 @@ class SchemaMapping:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "SchemaMapping":
-        known = {f for f in cls.__dataclass_fields__}  # type: ignore[attr-defined]
-        return cls(**{k: v for k, v in data.items() if k in known})
+        if not isinstance(data, dict):
+            raise ValueError("字段映射必须是 JSON 对象")
+        scalar_fields = {
+            "user_id", "timestamp", "metric", "quantity", "order_id",
+            "item_id", "event_col", "group_col", "conversion_col",
+        }
+        kwargs: dict[str, Any] = {}
+        for k, v in data.items():
+            if k in scalar_fields:
+                kwargs[k] = v if isinstance(v, str) and v else None
+            elif k in ("dimensions", "funnel_stages"):
+                if isinstance(v, str):
+                    kwargs[k] = [v] if v else []
+                elif isinstance(v, (list, tuple)):
+                    kwargs[k] = [str(x) for x in v if isinstance(x, str) and x]
+                else:
+                    kwargs[k] = []
+        return cls(**kwargs)
+
+    def validated_against(self, columns: Any) -> "SchemaMapping":
+        """Drop role assignments pointing at columns that do not exist.
+
+        A saved mapping reused on a renamed/changed table must degrade
+        gracefully instead of crashing analyzers with KeyError.
+        """
+        cols = {str(c) for c in columns}
+        scalar_fields = (
+            "user_id", "timestamp", "metric", "quantity", "order_id",
+            "item_id", "event_col", "group_col", "conversion_col",
+        )
+        kwargs: dict[str, Any] = {}
+        for f in scalar_fields:
+            v = getattr(self, f)
+            kwargs[f] = v if v in cols else None
+        kwargs["dimensions"] = [d for d in self.dimensions if d in cols]
+        kwargs["funnel_stages"] = list(self.funnel_stages)
+        kwargs["confidence_notes"] = dict(self.confidence_notes)
+        return SchemaMapping(**kwargs)
 
     def detected_capabilities(self) -> dict[str, bool]:
         """Return which analytical engines can run given this schema."""

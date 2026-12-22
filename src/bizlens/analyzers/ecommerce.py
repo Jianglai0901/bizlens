@@ -8,7 +8,7 @@ import plotly.graph_objects as go
 
 from bizlens.core.i18n import tr
 from bizlens.core.models import AnalysisSection, InsightCard, SchemaMapping
-from bizlens.core.dates import parse_datetime_series
+from bizlens.core.dates import parse_datetime_series, safe_span_days
 
 
 PLOTLY_TEMPLATE = "plotly_white"
@@ -92,6 +92,29 @@ def run_ecommerce_analysis(
     total_gmv = float(paid["_val"].sum())
     kpis[tr(lang, "累计总成交额(GMV)", "Total GMV")] = f"{total_gmv:,.2f}"
 
+    # Negative amounts are refunds/returns: excluded from GMV, but never
+    # silently — surface count, amount and rate so revenue is not overstated.
+    refunds = work[work["_val"] < 0]
+    if len(refunds) > 0:
+        refund_amt = float(-refunds["_val"].sum())
+        refund_rate = len(refunds) / max(1, len(paid) + len(refunds)) * 100.0
+        kpis[tr(lang, "退款/退货单数", "Refund Orders")] = f"{len(refunds):,}"
+        kpis[tr(lang, "退款金额", "Refund Amount")] = f"{refund_amt:,.2f}"
+        kpis[tr(lang, "净成交额(GMV-退款)", "Net GMV")] = f"{total_gmv - refund_amt:,.2f}"
+        insights.append(InsightCard(
+            module=tr(lang, "电商RFM用户分层", "Ecommerce"),
+            title=tr(lang, f"检测到 {len(refunds):,} 笔退款/负金额订单（退款率 {refund_rate:.1f}%）",
+                     f"{len(refunds):,} refund/negative orders detected ({refund_rate:.1f}% of orders)"),
+            severity="warning" if refund_rate >= 5.0 else "info",
+            finding=tr(lang,
+                       f"负金额订单共 {len(refunds):,} 笔、合计 {refund_amt:,.2f}，已从 GMV 中剔除；净成交额为 {total_gmv - refund_amt:,.2f}。若负金额代表其他业务含义（如冲正），请核对口径。",
+                       f"{len(refunds):,} negative-amount orders totalling {refund_amt:,.2f} were excluded from GMV; net GMV is {total_gmv - refund_amt:,.2f}."),
+            root_cause=tr(lang, "退款退货、订单取消冲正或录入符号错误均会产生负金额记录。",
+                          "Returns, cancellations, or sign errors produce negative-amount records."),
+            action=tr(lang, "按退款原因/商品/渠道拆解退款率，优先治理高退款商品与履约问题。",
+                      "Break the refund rate down by reason, product and channel; fix high-refund SKUs first."),
+        ))
+
     if can_rfm and schema.user_id and schema.timestamp:
         paid["_dt"] = parse_datetime_series(paid[schema.timestamp])
         paid_valid = paid.dropna(subset=["_dt", schema.user_id]).copy()
@@ -116,7 +139,7 @@ def run_ecommerce_analysis(
             kpis[tr(lang, "平均笔单价(AOV)", "Avg Order Value (AOV)")] = f"{aov:,.2f}"
             kpis[tr(lang, "人均贡献(ARPU)", "ARPU")] = f"{arpu:,.2f}"
 
-            span_days = (paid_valid["_dt"].max() - paid_valid["_dt"].min()).days
+            span_days = safe_span_days(paid_valid["_dt"])
             if span_days >= 75:
                 paid_valid["_period"] = paid_valid["_dt"].dt.to_period("M").astype(str)
             elif span_days >= 21:
@@ -324,6 +347,9 @@ def run_ecommerce_analysis(
             vip_mask = rfm_summary[c_seg] == vip_label
             vip_user_pct = float(rfm_summary.loc[vip_mask, c_upct].sum())
             vip_gmv_pct = float(rfm_summary.loc[vip_mask, c_gpct].sum())
+            # Tiny-but-nonzero shares must not round to a misleading "0.0%".
+            vip_user_pct_str = f"{vip_user_pct:.2f}" if 0 < vip_user_pct < 0.05 else f"{vip_user_pct:.1f}"
+            vip_gmv_pct_str = f"{vip_gmv_pct:.2f}" if 0 < vip_gmv_pct < 0.05 else f"{vip_gmv_pct:.1f}"
 
             risk_mask = rfm_summary[c_seg].isin(risk_labels)
             risk_cnt = int(rfm_summary.loc[risk_mask, c_ucnt].sum())
@@ -342,8 +368,8 @@ def run_ecommerce_analysis(
                     finding=(
                         tr(
                             lang,
-                            f"核心【重要价值客户】以 {vip_user_pct:.1f}% 的人数贡献了 {vip_gmv_pct:.1f}% 的总营收；同时【重要保持+重要挽留客户】共 {risk_cnt:,} 人（平均未购超过 {r_thresh:.0f} 天），历史累计贡献 {risk_gmv:,.2f}。",
-                            f"Champions ({vip_user_pct:.1f}% of users) drive {vip_gmv_pct:.1f}% of GMV, while {risk_cnt:,} high-value dormant VIPs (inactive >{r_thresh:.0f} days) represent {risk_gmv:,.2f} in at-risk historical spend.",
+                            f"核心【重要价值客户】以 {vip_user_pct_str}% 的人数贡献了 {vip_gmv_pct_str}% 的总营收；同时【重要保持+重要挽留客户】共 {risk_cnt:,} 人（平均未购超过 {r_thresh:.0f} 天），历史累计贡献 {risk_gmv:,.2f}。",
+                            f"Champions ({vip_user_pct_str}% of users) drive {vip_gmv_pct_str}% of GMV, while {risk_cnt:,} high-value dormant VIPs (inactive >{r_thresh:.0f} days) represent {risk_gmv:,.2f} in at-risk historical spend.",
                         )
                         if vip_user_pct > 0
                         else tr(
@@ -380,7 +406,11 @@ def run_ecommerce_analysis(
             .reset_index(drop=True)
         )
         pareto_df[c_rev] = pareto_df[c_rev].round(2)
-        pareto_df[c_rpct] = (pareto_df[c_rev] / max(1e-9, total_gmv) * 100.0).round(2)
+        # Denominator is the Pareto table's own total: rows with a missing
+        # item id are dropped by groupby, and dividing by overall GMV made
+        # shares sum to <100% (Online Retail: C tier "0 items, 12.9%").
+        pareto_total = float(pareto_df[c_rev].sum())
+        pareto_df[c_rpct] = (pareto_df[c_rev] / max(1e-9, pareto_total) * 100.0).round(2)
         pareto_df[c_cpct] = pareto_df[c_rpct].cumsum().round(2)
 
         def _abc_grade(cum_pct: float, rank_idx: int) -> str:
@@ -436,7 +466,7 @@ def run_ecommerce_analysis(
         c_items = int((pareto_df[c_abc].str.startswith(c_prefix)).sum())
         a_item_pct = a_items / max(1, total_items) * 100.0
         a_rev_pct = float(pareto_df.loc[pareto_df[c_abc].str.startswith(a_prefix), c_rpct].sum())
-        c_rev_pct = max(0.0, 100.0 - float(pareto_df.loc[~pareto_df[c_abc].str.startswith(c_prefix), c_rpct].sum()))
+        c_rev_pct = float(pareto_df.loc[pareto_df[c_abc].str.startswith(c_prefix), c_rpct].sum())
 
         kpis[tr(lang, "A类核心商品占比", "Tier-A Core Items")] = f"{a_items}/{total_items} ({a_item_pct:.1f}%)"
 

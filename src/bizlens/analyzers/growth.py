@@ -10,11 +10,25 @@ from scipy import stats
 
 from bizlens.core.i18n import tr
 from bizlens.core.models import AnalysisSection, InsightCard, SchemaMapping
-from bizlens.core.dates import parse_datetime_series
+from bizlens.core.dates import parse_datetime_series, safe_span_days
 from bizlens.core.schema import order_funnel_stages
 
 
 PLOTLY_TEMPLATE = "plotly_white"
+
+
+def _fmt_p(p: float) -> str:
+    """Format a p-value honestly: never p=0 / p=nan in report text."""
+    try:
+        p = float(p)
+    except (TypeError, ValueError):
+        return "=1.00"
+    if p != p:  # NaN (zero-variance groups): no evidence of difference
+        return "=1.00"
+    if p < 0.001:
+        return "<0.001"
+    return f"={p:.4g}"
+
 
 
 def run_cohort_analysis(
@@ -35,7 +49,7 @@ def run_cohort_analysis(
     if work.empty:
         return None
 
-    span_days = (work["_dt"].max() - work["_dt"].min()).days
+    span_days = safe_span_days(work["_dt"])
     if span_days >= 85:
         u_zh, u_en, u_short = "月", "Monthly", "M"
         work["_p"] = work["_dt"].dt.to_period("M")
@@ -189,9 +203,15 @@ def run_funnel_analysis(
         return None
 
     stage_users: list[tuple[str, set]] = []
+    reached: set | None = None
     for st_val in stages:
         u_set = set(df.loc[df[ev_col].astype(str) == str(st_val), uid_col].dropna().unique().tolist())
-        stage_users.append((str(st_val), u_set))
+        # Sequential funnel: a user counts at step k only if they also
+        # reached every earlier step.  Without this, non-nested event
+        # data (direct-to-pay users, changing device labels) yields
+        # step conversions above 100%.
+        reached = u_set if reached is None else (reached & u_set)
+        stage_users.append((str(st_val), set(reached)))
 
     top_cnt = max(1, len(stage_users[0][1]))
     funnel_rows: list[dict] = []
@@ -270,12 +290,14 @@ def run_funnel_analysis(
         for dim in schema.dimensions[:3]:
             if dim not in df.columns:
                 continue
-            from_sub = df[df[ev_col].astype(str) == from_st].groupby(dim)[uid_col].nunique()
-            to_sub = df[df[ev_col].astype(str) == to_st].groupby(dim)[uid_col].nunique()
-            for seg_val, f_cnt in from_sub.items():
+            from_rows = df[df[ev_col].astype(str) == from_st]
+            to_users = set(df.loc[df[ev_col].astype(str) == to_st, uid_col].dropna().unique().tolist())
+            for seg_val, seg_rows in from_rows.groupby(dim):
+                seg_users = set(seg_rows[uid_col].dropna().unique().tolist())
+                f_cnt = len(seg_users)
                 if f_cnt < 20:
                     continue
-                t_cnt = int(to_sub.get(seg_val, 0))
+                t_cnt = len(seg_users & to_users)
                 seg_cvr = round(t_cnt / f_cnt * 100.0, 2)
                 drill_records.append(
                     {
@@ -392,6 +414,8 @@ def run_ab_test_analysis(
     total_n = n_ctrl + n_trt
     srm_res = stats.chisquare(f_obs=[n_ctrl, n_trt], f_exp=[total_n / 2.0, total_n / 2.0])
     srm_pval = float(srm_res.pvalue)
+    if srm_pval != srm_pval:
+        srm_pval = 1.0
     srm_passed = srm_pval >= 0.01
 
     metric_rows: list[dict] = []
@@ -436,8 +460,8 @@ def run_ab_test_analysis(
         primary_positive = (p2 - p1) > 0
         primary_summary_msg = tr(
             lang,
-            f"转化率 `{conv_col}`：对照组 {p1*100:.2f}% vs 实验组 {p2*100:.2f}% (相对提升 {rel_lift:+.2f}%, p={p_val:.4g}, 统计功效 Power={power*100:.1f}%)",
-            f"Conversion `{conv_col}`: Control {p1*100:.2f}% vs Treatment {p2*100:.2f}% (lift {rel_lift:+.2f}%, p={p_val:.4g}, Power={power*100:.1f}%)",
+            f"转化率 `{conv_col}`：对照组 {p1*100:.2f}% vs 实验组 {p2*100:.2f}% (相对提升 {rel_lift:+.2f}%, p{_fmt_p(p_val)}, 统计功效 Power={power*100:.1f}%)",
+            f"Conversion `{conv_col}`: Control {p1*100:.2f}% vs Treatment {p2*100:.2f}% (lift {rel_lift:+.2f}%, p{_fmt_p(p_val)}, Power={power*100:.1f}%)",
         )
 
         metric_rows.append(
@@ -515,14 +539,14 @@ def run_ab_test_analysis(
                 primary_positive = (m2 - m1) > 0
                 primary_summary_msg = tr(
                     lang,
-                    f"核心连续指标 `{m_col}`：对照组均值 {m1:,.2f} vs 实验组 {m2:,.2f} (相对提升 {rel_lift_m:+.2f}%, Welch-t p={float(t_pval):.4g}, Mann-Whitney p={float(mw_pval):.4g})",
-                    f"Continuous metric `{m_col}`: Control {m1:,.2f} vs Treatment {m2:,.2f} (lift {rel_lift_m:+.2f}%, Welch-t p={float(t_pval):.4g}, Mann-Whitney p={float(mw_pval):.4g})",
+                    f"核心连续指标 `{m_col}`：对照组均值 {m1:,.2f} vs 实验组 {m2:,.2f} (相对提升 {rel_lift_m:+.2f}%, Welch-t p{_fmt_p(t_pval)}, Mann-Whitney p{_fmt_p(mw_pval)})",
+                    f"Continuous metric `{m_col}`: Control {m1:,.2f} vs Treatment {m2:,.2f} (lift {rel_lift_m:+.2f}%, Welch-t p{_fmt_p(t_pval)}, Mann-Whitney p{_fmt_p(mw_pval)})",
                 )
 
             metric_rows.append(
                 {
                     c_mname: tr(lang, f"{m_col} (人均均值)", f"{m_col} (Mean)"),
-                    c_method: f"Welch's t (MW-U p={float(mw_pval):.4g})",
+                    c_method: f"Welch's t (MW-U p{_fmt_p(mw_pval)})",
                     c_ctrl: f"{m1:,.2f} (±{s1:,.2f})",
                     c_trt: f"{m2:,.2f} (±{s2:,.2f})",
                     c_diff: f"{m2-m1:+,.2f}",
@@ -580,8 +604,8 @@ def run_ab_test_analysis(
         sev = "critical"
         action_text = tr(
             lang,
-            f"对照组 ({n_ctrl:,}) 与实验组 ({n_trt:,}) 样本比例偏离 1:1 预期 (SRM 卡方检验 p={srm_pval:.4g} < 0.01)！请立即排查工程分流 Hash、重定向或埋点丢失后再重新实验。",
-            f"Sample split ({n_ctrl:,} vs {n_trt:,}) deviates significantly from 1:1 (SRM Chi-square p={srm_pval:.4g} < 0.01). Audit randomization hashing and logging loss before trusting results.",
+            f"对照组 ({n_ctrl:,}) 与实验组 ({n_trt:,}) 样本比例偏离 1:1 预期 (SRM 卡方检验 p{_fmt_p(srm_pval)} < 0.01)！请立即排查工程分流 Hash、重定向或埋点丢失后再重新实验。",
+            f"Sample split ({n_ctrl:,} vs {n_trt:,}) deviates significantly from 1:1 (SRM Chi-square p{_fmt_p(srm_pval)} < 0.01). Audit randomization hashing and logging loss before trusting results.",
         )
     elif primary_significant and primary_positive:
         verdict = tr(lang, "✅ 显著正向（建议全量推全）", "✅ Statistically Significant (Ship 100%)")
@@ -609,9 +633,9 @@ def run_ab_test_analysis(
         )
 
     srm_status_txt = (
-        tr(lang, f"通过 (p={srm_pval:.2f})", f"Passed (p={srm_pval:.2f})")
+        tr(lang, f"通过 (p{_fmt_p(srm_pval)})", f"Passed (p{_fmt_p(srm_pval)})")
         if srm_passed
-        else tr(lang, f"异常 (p={srm_pval:.4f})", f"SRM Alert (p={srm_pval:.4f})")
+        else tr(lang, f"异常 (p{_fmt_p(srm_pval)})", f"SRM Alert (p{_fmt_p(srm_pval)})")
     )
 
     insights = [
@@ -621,8 +645,8 @@ def run_ab_test_analysis(
             severity=sev,
             finding=tr(
                 lang,
-                f"样本总规模 N={total_n:,}（{ctrl_name}={n_ctrl:,} vs {trt_name}={n_trt:,}），SRM 分流比例检验 p={srm_pval:.3f}（{'通过 ✅' if srm_passed else '异常 ⚠️'}）；{primary_summary_msg}。",
-                f"Total N={total_n:,} ({ctrl_name}={n_ctrl:,} vs {trt_name}={n_trt:,}), SRM check p={srm_pval:.3f} ({'Passed ✅' if srm_passed else 'Failed ⚠️'}); {primary_summary_msg}.",
+                f"样本总规模 N={total_n:,}（{ctrl_name}={n_ctrl:,} vs {trt_name}={n_trt:,}），SRM 分流比例检验 p{_fmt_p(srm_pval)}（{'通过 ✅' if srm_passed else '异常 ⚠️'}）；{primary_summary_msg}。",
+                f"Total N={total_n:,} ({ctrl_name}={n_ctrl:,} vs {trt_name}={n_trt:,}), SRM check p{_fmt_p(srm_pval)} ({'Passed ✅' if srm_passed else 'Failed ⚠️'}); {primary_summary_msg}.",
             ),
             root_cause=tr(
                 lang,

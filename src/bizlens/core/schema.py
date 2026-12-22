@@ -12,20 +12,22 @@ from bizlens.core.models import SchemaMapping
 
 ROLE_PATTERNS: dict[str, list[str]] = {
     "timestamp": [
-        r"(^|_)(date|time|dt|ts|timestamp|created|updated|day|month)($|_)",
-        r"(日期|时间|下单时间|注册时间|发生时间|支付时间|月份)",
+        r"(^|_)(date|time|dt|ts|timestamp|created|updated|day|month|pubdate|ctime|mtime)($|_)",
+        r"(日期|时间|下单时间|注册时间|发生时间|支付时间|月份|季度)",
     ],
     "user_id": [
         r"(^|_)(user|uid|customer|client|buyer|member|account|visitor)(_id|id)?($|_)",
         r"(用户|买家|客户|会员|访客)(id|编号|号)?",
     ],
     "order_id": [
-        r"(^|_)(order|trade|txn|transaction|invoice|bill)(_id|id|_no|no)?($|_)",
+        r"(^|_)(order|trade|txn|transaction|invoice)(_id|id|_no|no)?($|_)",
+        r"(^|_)bill(_id|id|_no|no)($|_)",
         r"(订单|流水|交易)(id|编号|号)?",
     ],
     "metric": [
-        r"(^|_)(gmv|amount|pay_amount|revenue|sales|price|payment|cost|spend|value|money|total|fee|charges|charge|fare)($|_)",
-        r"(金额|实付|营收|销售额|成交额|总价|客单|付费|花费|收入)",
+        r"(^|_)(gmv|amount|pay_amount|revenue|sales|price|payment|cost|spend|spending|expenditure|value|money|total|fee|charges|charge|fare|balance|income|salary|profit|passengers|gross|budget|cnt|count|points|pts|gdp)($|_)",
+        r"(金额|实付|营收|销售额|成交额|总价|客单|付费|花费|收入|播放|点赞|收藏|投币|转发|评论数)",
+        r"(^|_)(view|views|like|likes|coin|favorite|share|danmaku|reply)($|_)",
     ],
     "quantity": [
         r"(^|_)(qty|quantity|item_count|units)($|_)",
@@ -33,6 +35,7 @@ ROLE_PATTERNS: dict[str, list[str]] = {
     ],
     "item_id": [
         r"(^|_)(product|item|sku|spu|goods)(_id|_name|name|id)?($|_)",
+        r"(^|_)(stock_?code|barcode|isbn|asin)($|_)",
         r"(商品|产品|单品|sku|货品)(名称|id|名|编号)?",
     ],
     "event_col": [
@@ -65,8 +68,32 @@ def _matches_any(col: str, patterns: list[str]) -> bool:
     # Normalize separators so "Customer ID" / "Order-Date" match the same
     # patterns as "customer_id" / "order_date".
     col_low = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", col.strip())
-    col_low = re.sub(r"[\s\-]+", "_", col_low.lower())
+    col_low = re.sub(r"[\s\-\.]+", "_", col_low.lower())  # stat.view -> stat_view
     return any(re.search(pat, col_low, flags=re.IGNORECASE) for pat in patterns)
+
+
+# Columns that look numeric but are never a business metric: calendar years,
+# row counters, postal codes, physical dimensions of a product listing, etc.
+# Found by testing 64 real public datasets (flights/healthexp picked `year`,
+# Olist payments picked `payment_sequential`, customers picked zip prefix).
+_NON_METRIC_PATTERNS = [
+    r"(^|_)(year|years|timepoint|instant|sequential|gameorder|decimal_date)($|_)",
+    r"(^|_)(zip|zipcode|zip_code|postal|postcode|latitude|longitude|lat|lng|lon)($|_)",
+    r"(name|description|title)_(length|lenght)($|_)",
+    r"(^|_)(weight|depth)($|_)",
+    r"(length|lenght|width|height|weight)_(cm|mm|m|g|kg)($|_)",
+    r"^product_.*(length|lenght|width|height|weight)",
+    r"(^|_)(row_?id|index|unnamed|pubdate|ctime|mtime|timestamp)($|_)",
+]
+
+
+def _is_non_metric(col: str, df: pd.DataFrame) -> bool:
+    if _matches_any(col, _NON_METRIC_PATTERNS):
+        return True
+    # X/Y coordinate pair (UCI forest-fires): neither is a metric/target.
+    if col.strip().lower() in ("x", "y") and {"x", "y"} <= {str(c).strip().lower() for c in df.columns}:
+        return True
+    return False
 
 
 def _is_parseable_datetime(series: pd.Series, sample_size: int = 200) -> bool:
@@ -82,6 +109,8 @@ def _is_parseable_datetime(series: pd.Series, sample_size: int = 200) -> bool:
     if sample.str.fullmatch(r"\d+(\.\d+)?").mean() > 0.8:
         if not sample.str.fullmatch(r"20\d{6}").mean() > 0.8:
             return False
+    if sample.str.contains(r"\d{4}年(\d{1,2}月|第?\d)", regex=True).mean() >= 0.8:
+        return True
     parsed = pd.to_datetime(sample, errors="coerce", format="mixed")
     return float(parsed.notna().mean()) >= 0.8
 
@@ -120,8 +149,12 @@ def order_funnel_stages(df: pd.DataFrame, event_col: str, user_col: Optional[str
         return (matched_rank, -float(counts.get(stage_name, 0)))
 
     matched_count = sum(1 for st in stages if stage_sort_key(st)[0] < 99)
-    if matched_count >= max(2, len(stages) // 2):
-        return sorted(stages, key=stage_sort_key)
+    if matched_count >= 2:
+        # Known funnel stages present: unmatched events (埋点噪声/未知事件)
+        # are not funnel steps; keeping them as a final stage destroys
+        # the end-to-end conversion rate.
+        known = [st for st in stages if stage_sort_key(st)[0] < 99]
+        return sorted(known, key=stage_sort_key)
     # Pure data-driven fallback: descending reach
     return sorted(stages, key=lambda st: -float(counts.get(st, 0)))
 
@@ -141,6 +174,21 @@ class SmartSchemaMapper:
         # 1. Timestamp detection
         ts_candidates: list[tuple[int, str]] = []
         for col in df.columns:
+            # Integer calendar-year column (GDP/population/flights tables):
+            # a time axis, not a metric.
+            if _matches_any(col, [r"(^|_)(year|年度|年份)($|_)"]) and pd.api.types.is_numeric_dtype(df[col]):
+                vals = pd.to_numeric(df[col], errors="coerce").dropna()
+                if len(vals) and vals.between(1900, 2100).mean() > 0.9:
+                    ts_candidates.append((1, col))  # real date columns outrank bare years
+                    continue
+            # Unix epoch seconds/ms with a time-like name (Bilibili pubdate,
+            # MovieLens timestamp) is a time axis, never a metric.
+            if pd.api.types.is_numeric_dtype(df[col]) and _matches_any(col, ROLE_PATTERNS["timestamp"]):
+                vals = pd.to_numeric(df[col], errors="coerce").dropna()
+                med = vals.median() if len(vals) else None
+                if med is not None and (1e9 <= med <= 2.1e9 or 1e12 <= med <= 2.1e12):
+                    ts_candidates.append((2, col))
+                    continue
             if _is_parseable_datetime(df[col]):
                 score = 2 if _matches_any(col, ROLE_PATTERNS["timestamp"]) else 1
                 ts_candidates.append((score, col))
@@ -168,15 +216,25 @@ class SmartSchemaMapper:
                     mapping.confidence_notes["group_col"] = f"按分组取值识别实验列 `{col}`"
                     break
 
-        # 3. Conversion binary column detection
-        for col in df.columns:
-            if col in used_cols:
-                continue
-            if _matches_any(col, ROLE_PATTERNS["conversion_col"]) and _is_binary_series(df[col]):
-                mapping.conversion_col = col
-                used_cols.add(col)
-                mapping.confidence_notes["conversion_col"] = f"自动识别二元转化列 `{col}`"
+        # 3. Conversion binary column detection, in priority tiers so a
+        # generic outcome `y` beats an earlier binary flag like bank
+        # marketing's credit-`default` column.
+        _conv_tiers = [
+            ROLE_PATTERNS["conversion_col"],
+            [r"(^|_)(y|target|label|outcome)($|_)"],
+            [r"(^|_)(default|is_default)($|_)"],
+        ]
+        for tier in _conv_tiers:
+            if mapping.conversion_col:
                 break
+            for col in df.columns:
+                if col in used_cols:
+                    continue
+                if _is_binary_series(df[col]) and _matches_any(col, tier):
+                    mapping.conversion_col = col
+                    used_cols.add(col)
+                    mapping.confidence_notes["conversion_col"] = f"自动识别二元转化列 `{col}`"
+                    break
 
         # 4. Order ID & User ID detection
         for col in df.columns:
@@ -217,14 +275,17 @@ class SmartSchemaMapper:
             if c not in used_cols
             and pd.api.types.is_numeric_dtype(df[c])
             and not pd.api.types.is_bool_dtype(df[c])
+            and not _is_non_metric(c, df)
         ]
-        # Prefer explicit metric name match
-        for col in numeric_cols:
-            if _matches_any(col, ROLE_PATTERNS["metric"]):
-                mapping.metric = col
-                used_cols.add(col)
-                mapping.confidence_notes["metric"] = f"自动识别核心业务指标 `{col}`"
-                break
+        # Prefer explicit metric name match; strong amount-like names beat
+        # generic ones (Olist payment_value over payment_installments).
+        _strong = [r"(^|_)(amount|value|revenue|gmv|sales|income|balance|total|金额|营收|收入)($|_)"]
+        explicit = [c for c in numeric_cols if _matches_any(c, ROLE_PATTERNS["metric"]) and df[c].nunique(dropna=True) > 2]
+        explicit.sort(key=lambda c: not _matches_any(c, _strong))
+        if explicit:
+            mapping.metric = explicit[0]
+            used_cols.add(mapping.metric)
+            mapping.confidence_notes["metric"] = f"自动识别核心业务指标 `{mapping.metric}`"
 
         for col in numeric_cols:
             if col in used_cols:
@@ -238,7 +299,7 @@ class SmartSchemaMapper:
         # Fallback 1: Scientific / ML / Survey target or score column (e.g. UCI `num`, `target`, `label`, `score`)
         if mapping.metric is None:
             target_pats = [
-                r"(^|_)(target|label|class|outcome|diagnosis|score|rating|num|y)($|_)",
+                r"(^|_)(target|label|class|outcome|diagnosis|score|rating|grade|num|y|g3)($|_)",
                 r"(目标|标签|评分|等级|结果)",
             ]
             for col in reversed(numeric_cols):
@@ -257,6 +318,9 @@ class SmartSchemaMapper:
                 and not c.lower().endswith("id")
             ]
             if fallback_num:
+                # Age is a demographic attribute, rarely the analysis target
+                # when any other continuous column exists (UCI bank/police).
+                fallback_num.sort(key=lambda c: _matches_any(c, [r"(^|_)age($|_)"]))
                 mapping.metric = fallback_num[0]
                 used_cols.add(mapping.metric)
                 mapping.confidence_notes["metric"] = f"推断数值列 `{mapping.metric}` 为分析主指标"
@@ -266,6 +330,12 @@ class SmartSchemaMapper:
             if col in used_cols:
                 continue
             nunique = df[col].nunique(dropna=True)
+            # A numeric measure whose name merely contains 商品/产品 (e.g.
+            # 新建商品住宅价格指数-环比) is not an item identifier.
+            if pd.api.types.is_numeric_dtype(df[col]) and not _matches_any(
+                col, [r"(^|_)(sku|spu|stock_?code|barcode|isbn|asin)($|_)", r"(商品|产品)(id|编号|编码)"]
+            ):
+                continue
             if 4 <= nunique <= max(5000, int(n_rows * 0.6)) and _matches_any(col, ROLE_PATTERNS["item_id"]):
                 mapping.item_id = col
                 used_cols.add(col)
@@ -279,12 +349,31 @@ class SmartSchemaMapper:
                 continue
             if pd.api.types.is_datetime64_any_dtype(df[col]):
                 continue
+            # Free-text / identifier columns are not breakdown dimensions
+            # (poll Url/Text, comic ID, fmri subject in real datasets).
+            if _matches_any(col, [r"(^|_)(url|text|title|subject|id)($|_)"]):
+                continue
+            # Unix epoch seconds/ms with a time-like name (Bilibili pubdate,
+            # MovieLens timestamp) is a time axis, never a metric.
+            if pd.api.types.is_numeric_dtype(df[col]) and _matches_any(col, ROLE_PATTERNS["timestamp"]):
+                vals = pd.to_numeric(df[col], errors="coerce").dropna()
+                med = vals.median() if len(vals) else None
+                if med is not None and (1e9 <= med <= 2.1e9 or 1e12 <= med <= 2.1e12):
+                    ts_candidates.append((2, col))
+                    continue
+            if _is_parseable_datetime(df[col]):
+                continue
             nunique = df[col].nunique(dropna=True)
             if (
                 (pd.api.types.is_object_dtype(df[col]) or isinstance(df[col].dtype, pd.CategoricalDtype) or pd.api.types.is_string_dtype(df[col]))
-                and 2 <= nunique <= 25
+                and 2 <= nunique <= 50
             ):
+                sample = df[col].dropna().astype(str).head(200)
+                if len(sample) and sample.str.len().mean() > 60:
+                    continue
                 dims.append(col)
+        _dim_priority = [r"(region|country|channel|category|device|segment|type|status|genre|continent|state|city|地区|渠道|类目|国家)"]
+        dims.sort(key=lambda c: (not _matches_any(c, _dim_priority), df[c].nunique(dropna=True)))
         mapping.dimensions = dims[:6]
         if mapping.dimensions:
             mapping.confidence_notes["dimensions"] = f"自动识别拆解维度: {', '.join(mapping.dimensions)}"

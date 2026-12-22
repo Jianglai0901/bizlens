@@ -241,7 +241,14 @@ class SkillManager:
             f"Current Dataset Columns (if available): {cols_hint}"
         )
 
-        client = OpenAI(api_key=api_key.strip(), base_url=base_url.strip() or None)
+        if not api_key.strip():
+            raise ValueError("未配置 API Key，无法调用 AI 生成 Skill")
+        client = OpenAI(
+            api_key=api_key.strip(),
+            base_url=base_url.strip() or None,
+            timeout=60.0,
+            max_retries=1,
+        )
         resp = client.chat.completions.create(
             model=model.strip(),
             messages=[
