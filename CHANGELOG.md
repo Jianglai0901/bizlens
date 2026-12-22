@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- UI 拆分：app.py（1,633 行）按职责拆为 common/sidebar/workbench/results/export/skill_studio，app.py 瘦身为入口编排，行为不变（元素清单对比一致）。
 - 大表采样：超过 20 万行自动随机采样（固定种子可复现），manifest 记录口径，报告首条洞察明示样本口径；CLI `--max-rows` 可调，0 为全量。
 - UI 冒烟测试：Streamlit AppTest 覆盖启动、演示数据加载、下钻与导出区。
 - 定位收窄：临床/医院 Skill 移至 `skills/examples/`；README 增加在线演示、CI 徽章与验证证据。
