@@ -13,6 +13,16 @@
 
 ---
 
+## 🖼️ 演示预览
+
+![BizLens 演示数据分析结果](docs/images/demo-dashboard.png)
+
+内置演示数据（6,909 笔电商订单）一键分析：月度 GMV 归因、渠道笔单价、商品帕累托、区域占比。本地启动后点侧边栏「一键加载内置电商演示数据」即可复现。
+
+## 🚀 在线演示
+
+部署到 Streamlit Community Cloud：打开 https://share.streamlit.io ，用 GitHub 登录后选择本仓库，Main file path 填 `streamlit_app.py`，点击 Deploy 即可（仓库已备好入口与 `requirements.txt`）。
+
 ## ✨ 为什么选择 BizLens？（与主流开源方案对比）
 
 | 工具类型 | 代表项目 | 优势 | 局限性 | **BizLens 的解决方案** |
