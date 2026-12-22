@@ -105,6 +105,10 @@ def _is_parseable_datetime(series: pd.Series, sample_size: int = 200) -> bool:
     if non_null.empty:
         return False
     sample = non_null.head(sample_size)
+    # Bare month names ("Jan"/"Feb") parse as dates in some pandas versions
+    # but carry no year; a real timestamp column contains digits.
+    if sample.str.contains(r"\d", regex=True).mean() < 0.8:
+        return False
     # Reject pure numbers disguised as strings unless formatted like YYYYMMDD
     if sample.str.fullmatch(r"\d+(\.\d+)?").mean() > 0.8:
         if not sample.str.fullmatch(r"20\d{6}").mean() > 0.8:

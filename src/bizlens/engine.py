@@ -67,7 +67,8 @@ def _sanitize_frame(df: pd.DataFrame) -> pd.DataFrame:
             if pd.api.types.is_float_dtype(s):
                 out[col] = s.replace([np.inf, -np.inf], np.nan)
             continue
-        if s.dtype != object:
+        # pandas 3 gives text columns a dedicated string dtype, not object.
+        if s.dtype != object and not pd.api.types.is_string_dtype(s):
             continue
         # Unhashable cells (list/dict/set from JSON) break groupby/nunique.
         sample = s.dropna().head(50)
