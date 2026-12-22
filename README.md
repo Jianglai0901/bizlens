@@ -21,7 +21,7 @@
 
 ## 🚀 在线演示
 
-部署到 Streamlit Community Cloud：打开 https://share.streamlit.io ，用 GitHub 登录后选择本仓库，Main file path 填 `streamlit_app.py`，点击 Deploy 即可（仓库已备好入口与 `requirements.txt`）。
+**在线演示（免登录）**：https://bizlens-3h9uu3fckj4dnf9ftvxm9z.streamlit.app/ —— 打开后点侧边栏「一键加载内置电商演示数据」即可体验完整分析流程。
 
 ## ✨ 为什么选择 BizLens？（与主流开源方案对比）
 
