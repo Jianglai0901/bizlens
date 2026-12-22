@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 import subprocess
 import sys
@@ -14,7 +15,8 @@ import typer
 
 from bizlens import __version__
 from bizlens.core.loader import load_dataset
-from bizlens.core.models import AnalysisReport
+from bizlens.demo import generate_demo_orders
+from bizlens.core.models import AnalysisReport, SchemaMapping
 from bizlens.core.refinery import refine_path_to_dataframe, sanitize_dataframe_for_office
 from bizlens.engine import run_one_click_analysis
 from bizlens.exporters.csv_exporter import save_actionable_csvs
@@ -85,6 +87,11 @@ def _export_all_to_dir(report: AnalysisReport, out_dir: Path, offline_html: bool
     saved.append(save_markdown_report(report, out_dir / f"{prefix}_business_review.md"))
     saved.append(save_docx_report(report, out_dir / f"{prefix}_business_review.docx"))
     saved.extend(save_actionable_csvs(report, out_dir / "actionable_lists"))
+    manifest_path = out_dir / f"{prefix}_run_manifest.json"
+    manifest_path.write_text(
+        json.dumps(report.run_manifest, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+    saved.append(manifest_path)
     return saved
 
 
@@ -94,6 +101,8 @@ def analyze_cmd(
     output: Path = typer.Option(Path("./reports"), "--output", "-o", help="分析报告与人群包输出目录"),
     lang: str = typer.Option("zh", "--lang", "-l", help="报告输出语言: zh (简体中文) | en (English)"),
     offline_html: bool = typer.Option(True, "--offline-html/--cdn-html", help="是否内嵌离线 Plotly.js (默认内嵌，断网可看)"),
+    mapping: Optional[Path] = typer.Option(None, "--mapping", help="字段映射 JSON 文件（跳过自动识别，复用已确认口径）"),
+    save_mapping: Optional[Path] = typer.Option(None, "--save-mapping", help="将本次字段映射保存为 JSON 供复用"),
 ) -> None:
     """对本地 CSV / Excel / Parquet 或原始杂乱文件夹/.zip 包执行自动规整与一键商业分析。"""
     norm_lang = "en" if lang.strip().lower().startswith("en") else "zh"
@@ -101,7 +110,15 @@ def analyze_cmd(
         df, _, name = refine_path_to_dataframe(file_path)
     else:
         df, name = load_dataset(file_path)
-    report = run_one_click_analysis(df, dataset_name=name, lang=norm_lang)
+    schema = None
+    if mapping is not None:
+        schema = SchemaMapping.from_dict(json.loads(mapping.read_text(encoding="utf-8")))
+    report = run_one_click_analysis(df, dataset_name=name, schema=schema, lang=norm_lang)
+    if save_mapping is not None:
+        save_mapping.parent.mkdir(parents=True, exist_ok=True)
+        save_mapping.write_text(
+            json.dumps(report.schema.to_dict(), ensure_ascii=False, indent=2), encoding="utf-8"
+        )
     saved = _export_all_to_dir(report, output, offline_html=offline_html)
     _print_report_summary(report, saved)
 
@@ -133,6 +150,19 @@ def refine_cmd(
             border_style="green",
         )
     )
+
+
+@app.command("demo")
+def demo_cmd(
+    output: Path = typer.Option(Path("./demo_reports"), "--output", "-o", help="演示报告输出目录"),
+    lang: str = typer.Option("zh", "--lang", "-l", help="报告输出语言: zh | en"),
+) -> None:
+    """零准备演示：用内置电商订单数据跑完整分析并导出全部交付物。"""
+    norm_lang = "en" if lang.strip().lower().startswith("en") else "zh"
+    df = generate_demo_orders()
+    report = run_one_click_analysis(df, dataset_name="demo_ecommerce_orders", lang=norm_lang)
+    saved = _export_all_to_dir(report, output)
+    _print_report_summary(report, saved)
 
 
 @app.command("ui")

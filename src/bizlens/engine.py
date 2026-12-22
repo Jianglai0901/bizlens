@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import hashlib
 from datetime import datetime
 from typing import Optional
 import pandas as pd
+
+from bizlens import __version__
 
 from bizlens.analyzers.attribution import run_attribution_analysis
 from bizlens.analyzers.drivers import run_driver_analysis
@@ -29,10 +32,15 @@ def run_one_click_analysis(
     active_schema = schema or SmartSchemaMapper.infer(df)
     generated_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
+    # Event-level tables (one row per behaviour event, no order id) are not
+    # order tables: running RFM on them treats page views as purchases.
+    # Cohort retention stays enabled: first-seen activity cohorts are valid.
+    is_event_level = bool(active_schema.event_col and not active_schema.order_id)
+
     runners = [
         run_quality_analysis,
         run_attribution_analysis,
-        run_ecommerce_analysis,
+        *([] if is_event_level else [run_ecommerce_analysis]),
         run_cohort_analysis,
         run_funnel_analysis,
         run_ab_test_analysis,
@@ -50,7 +58,26 @@ def run_one_click_analysis(
             all_insights.extend(section.insights)
             all_exports.update(section.actionable_exports)
 
+    # Run manifest: enough provenance to reproduce or audit this report —
+    # which data (content hash), which field mapping, which modules ran.
+    data_hash = hashlib.sha256(
+        pd.util.hash_pandas_object(df, index=True).values.tobytes()
+    ).hexdigest()[:16]
+    manifest = {
+        "bizlens_version": __version__,
+        "generated_at": generated_at,
+        "dataset_name": dataset_name,
+        "row_count": len(df),
+        "col_count": int(df.shape[1]),
+        "columns": [str(c) for c in df.columns],
+        "data_hash_sha256_prefix": data_hash,
+        "schema_mapping": active_schema.to_dict(),
+        "modules_run": list(sections.keys()),
+        "lang": lang,
+    }
+
     return AnalysisReport(
+        run_manifest=manifest,
         dataset_name=dataset_name,
         generated_at=generated_at,
         row_count=len(df),

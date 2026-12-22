@@ -68,19 +68,28 @@ flowchart LR
 
 ```bash
 # 1. 克隆仓库并安装依赖
-git clone https://github.com/your-username/bizlens.git
+git clone https://github.com/Jianglai0901/bizlens.git
 cd bizlens
 uv sync --extra dev
 
-# 2. 一键启动交互式 Streamlit Web 工作台
+# 2. 零准备演示：内置电商订单数据（可复现，含直播渠道异动故事）跑完整分析
+uv run bizlens demo --output ./demo_reports
+
+# 3. 一键启动交互式 Streamlit Web 工作台（侧边栏可一键加载内置演示数据）
 uv run bizlens ui
 
-# 3. 【中间规整工具】把 UCI 下载的杂乱 .zip 或含 .data / .names 的文件夹一键整理为干净 CSV
+# 4. 【中间规整工具】把 UCI 下载的杂乱 .zip 或含 .data / .names 的文件夹一键整理为干净 CSV
 uv run bizlens refine ./heart+disease.zip --output ./heart_disease_cleaned.csv
 
-# 4. 分析任意本地 CSV / Excel / Parquet 或直接分析原始压缩包/文件夹
+# 5. 分析任意本地 CSV / Excel / Parquet 或直接分析原始压缩包/文件夹
 uv run bizlens analyze ./your_orders.csv --output ./my_reports
+
+# 6. 字段映射可保存复用（最小语义层）：确认一次口径，之后跳过自动识别
+uv run bizlens analyze ./your_orders.csv --save-mapping ./mapping.json
+uv run bizlens analyze ./your_orders.csv --mapping ./mapping.json
 ```
+
+> 每次分析都会在输出目录生成 `*_run_manifest.json` 运行清单，记录数据内容哈希、字段映射、激活模块与版本号，结论可复现、可审计。
 
 ### 方式二：使用标准 `pip`
 

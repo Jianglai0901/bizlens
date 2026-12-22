@@ -23,6 +23,7 @@ from bizlens.core.refinery import (
     sanitize_dataframe_for_office,
 )
 from bizlens.core.schema import SmartSchemaMapper, order_funnel_stages
+from bizlens.demo import generate_demo_orders
 from bizlens.engine import run_one_click_analysis
 from bizlens.exporters.csv_exporter import build_all_in_one_zip
 from bizlens.exporters.doc_exporter import render_docx_bytes, render_markdown_report
@@ -104,6 +105,7 @@ def _toggle_language() -> None:
 
 
 def _clear_uploaded_files() -> None:
+    st.session_state["demo_loaded"] = False
     st.session_state["uploader_nonce"] += 1
     st.session_state["active_analysis_sig"] = None
     st.session_state["refinery_collapsed_sig"] = None
@@ -291,6 +293,18 @@ st.sidebar.button(
         "Remove all uploaded files and reset the current analysis session in one click",
     ),
 )
+
+if st.sidebar.button(
+    tr(lang, "一键加载内置电商演示数据", "Load Built-in Ecommerce Demo Data"),
+    icon=":material/play_circle:",
+    width="stretch",
+    help=tr(
+        lang,
+        "无需准备文件：加载可复现的合成电商订单（90 天，含直播渠道异动故事）直接体验完整分析。",
+        "No file needed: load reproducible synthetic ecommerce orders (90 days, with a live-channel anomaly story).",
+    ),
+):
+    st.session_state["demo_loaded"] = True
 
 st.sidebar.divider()
 st.sidebar.header(tr(lang, "2. AI 接口与分析 Skill", "2. AI API & Active Skill"))
@@ -676,7 +690,7 @@ st.caption(
     )
 )
 
-if not uploaded_files:
+if not uploaded_files and not st.session_state.get("demo_loaded"):
     with st.container(border=True):
         st.subheader(
             tr(
@@ -715,8 +729,13 @@ if not uploaded_files:
 # ----------------------------------------------------------------------
 # Step 1: Inspect & Refine Uploaded Files
 # ----------------------------------------------------------------------
-file_tuples = tuple((f.name, f.getvalue()) for f in uploaded_files)
-upload_sig = "|".join(f"{f.name}:{f.size}" for f in uploaded_files)
+if uploaded_files:
+    file_tuples = tuple((f.name, f.getvalue()) for f in uploaded_files)
+    upload_sig = "|".join(f"{f.name}:{f.size}" for f in uploaded_files)
+else:
+    _demo_csv = generate_demo_orders().to_csv(index=False).encode("utf-8-sig")
+    file_tuples = (("demo_ecommerce_orders.csv", _demo_csv),)
+    upload_sig = "demo_ecommerce_orders:builtin"
 refinery_res = _cached_inspect_raw_files(file_tuples)
 
 if not refinery_res.clusters:

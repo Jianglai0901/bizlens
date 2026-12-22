@@ -24,10 +24,37 @@ class SchemaMapping:
     conversion_col: Optional[str] = None
     confidence_notes: dict[str, str] = field(default_factory=dict)
 
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize the field-role mapping so it can be saved and reused.
+
+        This is the minimal semantic layer: a mapping confirmed once for a
+        recurring table should not have to be re-inferred (or re-corrected)
+        on every run.
+        """
+        return {
+            "user_id": self.user_id,
+            "timestamp": self.timestamp,
+            "metric": self.metric,
+            "quantity": self.quantity,
+            "order_id": self.order_id,
+            "item_id": self.item_id,
+            "dimensions": list(self.dimensions),
+            "event_col": self.event_col,
+            "funnel_stages": list(self.funnel_stages),
+            "group_col": self.group_col,
+            "conversion_col": self.conversion_col,
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "SchemaMapping":
+        known = {f for f in cls.__dataclass_fields__}  # type: ignore[attr-defined]
+        return cls(**{k: v for k, v in data.items() if k in known})
+
     def detected_capabilities(self) -> dict[str, bool]:
         """Return which analytical engines can run given this schema."""
         has_time_metric = bool(self.timestamp and self.metric)
-        has_rfm = bool(self.user_id and self.timestamp and self.metric)
+        is_event_level = bool(self.event_col and not self.order_id)
+        has_rfm = bool(self.user_id and self.timestamp and self.metric) and not is_event_level
         has_pareto = bool(self.item_id and self.metric)
         has_cohort = bool(self.user_id and self.timestamp)
         has_funnel = bool(self.user_id and self.event_col)
@@ -82,6 +109,7 @@ class AnalysisReport:
     sections: dict[str, AnalysisSection] = field(default_factory=dict)
     all_insights: list[InsightCard] = field(default_factory=list)
     actionable_exports: dict[str, pd.DataFrame] = field(default_factory=dict)
+    run_manifest: dict[str, Any] = field(default_factory=dict)
     llm_narrative: Optional[str] = None
     active_skill_name: Optional[str] = None
     lang: str = "zh"

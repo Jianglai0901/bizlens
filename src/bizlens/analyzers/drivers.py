@@ -37,6 +37,13 @@ def run_driver_analysis(
         schema.user_id,
         schema.order_id,
         schema.timestamp,
+        # Conversion / experiment-group / event columns are outcomes or
+        # design variables, not explanatory drivers of the metric.
+        # Including them produces tautological findings such as
+        # "revenue is driven by converted".
+        schema.conversion_col,
+        schema.group_col,
+        schema.event_col,
     }
 
     num_features = [
@@ -135,9 +142,7 @@ def run_driver_analysis(
             f"Strongest numeric driver for `{target_col}` is `{top_d[c_feat]}` (Spearman ρ={top_d[c_spear]:+.3f}, p={top_d[c_pval]:.4g})",
         )
 
-    candidate_dims = list(schema.dimensions)
-    if schema.group_col and schema.group_col not in candidate_dims:
-        candidate_dims.append(schema.group_col)
+    candidate_dims = [d for d in schema.dimensions if d not in excluded]
     if len(candidate_dims) < 3:
         for col in df.columns:
             if col not in excluded and col not in candidate_dims:
@@ -263,21 +268,27 @@ def run_driver_analysis(
         )
         figures["segment_comparison"] = fig_seg
 
-        kpis[tr(lang, "最大分化维度", "Top Differentiating Dim")] = best_seg_dim
+        kpis[
+            tr(lang, "最大分化维度", "Top Differentiating Dim")
+            if best_seg_pval < 0.05
+            else tr(lang, "相对差异最大维度（不显著）", "Largest Relative Gap (Not Significant)")
+        ] = best_seg_dim
         top_g = best_seg_stats.iloc[0]
         bot_g = best_seg_stats.iloc[-1]
-        if bot_g[c_mean] > 0:
-            ratio = top_g[c_mean] / bot_g[c_mean]
+        ratio = top_g[c_mean] / bot_g[c_mean] if bot_g[c_mean] > 0 else None
+        ratio_zh = f"，最高组 `{top_g[best_seg_dim]}` 均值 ({top_g[c_mean]:,.2f}) 为最低组 `{bot_g[best_seg_dim]}` ({bot_g[c_mean]:,.2f}) 的 {ratio:.2f} 倍" if ratio else f"，最高组 `{top_g[best_seg_dim]}` 均值为 {top_g[c_mean]:,.2f}"
+        ratio_en = f", where top group `{top_g[best_seg_dim]}` ({top_g[c_mean]:,.2f}) is {ratio:.2f}x the lowest group `{bot_g[best_seg_dim]}` ({bot_g[c_mean]:,.2f})" if ratio else f", led by `{top_g[best_seg_dim]}` (mean {top_g[c_mean]:,.2f})"
+        if best_seg_pval < 0.05:
             seg_msg = tr(
                 lang,
-                f"跨维度检验显示【{best_seg_dim}】组间分化最显著 (Kruskal p={best_seg_pval:.4g})，最高组 `{top_g[best_seg_dim]}` 均值 ({top_g[c_mean]:,.2f}) 为最低组 `{bot_g[best_seg_dim]}` ({bot_g[c_mean]:,.2f}) 的 {ratio:.2f} 倍",
-                f"Segment differentiation is strongest across [{best_seg_dim}] (Kruskal p={best_seg_pval:.4g}), where top group `{top_g[best_seg_dim]}` ({top_g[c_mean]:,.2f}) is {ratio:.2f}x the lowest group `{bot_g[best_seg_dim]}` ({bot_g[c_mean]:,.2f})",
+                f"跨维度检验显示【{best_seg_dim}】组间差异显著 (Kruskal p={best_seg_pval:.4g}){ratio_zh}",
+                f"Segment differences are statistically significant across [{best_seg_dim}] (Kruskal p={best_seg_pval:.4g}){ratio_en}",
             )
         else:
             seg_msg = tr(
                 lang,
-                f"跨维度检验显示【{best_seg_dim}】组间分化最显著 (Kruskal p={best_seg_pval:.4g})，最高组 `{top_g[best_seg_dim]}` 均值为 {top_g[c_mean]:,.2f}",
-                f"Segment differentiation is strongest across [{best_seg_dim}] (Kruskal p={best_seg_pval:.4g}), led by `{top_g[best_seg_dim]}` (mean {top_g[c_mean]:,.2f})",
+                f"跨维度检验未发现显著组间差异：相对差异最大的【{best_seg_dim}】Kruskal p={best_seg_pval:.4g}，未达到 0.05 显著性水平{ratio_zh}，该差距可能只是抽样波动",
+                f"No statistically significant segment differences were found: the largest relative gap, across [{best_seg_dim}], has Kruskal p={best_seg_pval:.4g}, above the 0.05 threshold{ratio_en}, so the gap may be sampling noise",
             )
 
     if not tables and not figures:
@@ -299,10 +310,18 @@ def run_driver_analysis(
                 "通过单因素方差分析 (One-Way ANOVA)、Kruskal-Wallis 非参数秩和检验及 Spearman 单调相关系数矩阵交叉验证得出。",
                 "Validated via One-Way ANOVA, non-parametric Kruskal-Wallis H-test, and Spearman rank correlation.",
             ),
-            action=tr(
-                lang,
-                f"建议将高显著性维度 `{best_seg_dim or '核心分群'}` 与强相关特征作为分层运营、风控规则切分或预测建模的首选入模特征。",
-                f"Prioritize `{best_seg_dim or 'top segments'}` and top-ranked correlated features for targeted segmentation, rule thresholds, or predictive modeling.",
+            action=(
+                tr(
+                    lang,
+                    f"建议将显著分化维度 `{best_seg_dim}` 与强相关特征作为分层运营、风控规则切分或预测建模的首选入模特征。",
+                    f"Prioritize the significant segment dimension `{best_seg_dim}` and top-ranked correlated features for targeted segmentation, rule thresholds, or predictive modeling.",
+                )
+                if best_seg_pval < 0.05
+                else tr(
+                    lang,
+                    "当前维度差异不显著，不建议据此做分层运营或规则切分；应先扩大样本、核对指标口径，或引入更有业务含义的分群变量再验证。",
+                    "Segment differences are not significant, so do not base targeting or rule thresholds on them yet; collect more data, verify metric definitions, or test more meaningful segment variables first.",
+                )
             ),
         )
     ]
