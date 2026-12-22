@@ -110,6 +110,7 @@ def run_one_click_analysis(
     schema: Optional[SchemaMapping] = None,
     lang: str = "zh",
     max_rows: Optional[int] = DEFAULT_MAX_ROWS,
+    funnel_stage_keywords=None,
 ) -> AnalysisReport:
     """Execute end-to-end automated business analysis in the requested language ('zh' or 'en').
 
@@ -124,7 +125,7 @@ def run_one_click_analysis(
     sampled = bool(max_rows and original_rows > max_rows)
     if sampled:
         df = df.sample(n=int(max_rows), random_state=SAMPLE_SEED).sort_index()
-    active_schema = schema.validated_against(df.columns) if schema else SmartSchemaMapper.infer(df)
+    active_schema = schema.validated_against(df.columns) if schema else SmartSchemaMapper.infer(df, funnel_stage_keywords=funnel_stage_keywords)
 
     # Unit-price tables (UCI Online Retail: Quantity x UnitPrice) have no
     # amount column; using the unit price as GMV understates revenue by the

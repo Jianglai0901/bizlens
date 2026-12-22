@@ -10,6 +10,7 @@ import plotly.graph_objects as go
 from bizlens.core.i18n import tr
 from bizlens.core.models import AnalysisSection, InsightCard, SchemaMapping
 from bizlens.core.dates import parse_datetime_series, safe_span_days
+from bizlens.core.anomaly import detect_anomalies
 
 
 PLOTLY_TEMPLATE = "plotly_white"
@@ -307,6 +308,87 @@ def run_attribution_analysis(
                 ),
             )
         )
+
+    # --- Anomaly detection (rolling median + MAD) ---
+    # Weekly series when the span allows it (daily is too noisy for segment
+    # series, monthly too coarse); daily otherwise. Overall series plus
+    # per-segment series for candidate dimensions, so a collapsing channel
+    # is named, not just a dipping total.
+    if span_days >= 56:
+        anom_freq, anom_label_zh, anom_label_en = "W", "周度", "Weekly"
+        work["_anom_period"] = work["_dt"].dt.to_period("W").apply(lambda p: str(p.start_time.date()))
+    elif span_days >= 14:
+        anom_freq, anom_label_zh, anom_label_en = "D", "日度", "Daily"
+        work["_anom_period"] = work["_dt"].dt.strftime("%Y-%m-%d")
+    else:
+        anom_freq = None
+    if anom_freq:
+        periods = sorted(work["_anom_period"].unique())
+        # Drop a trailing partial period (fewer active days) to avoid
+        # flagging an incomplete week/day as a collapse.
+        if len(periods) >= 9:
+            last_days = work[work["_anom_period"] == periods[-1]]["_day"].nunique()
+            typical = work.groupby("_anom_period")["_day"].nunique().median()
+            if last_days < max(2.0, typical * 0.45):
+                periods = periods[:-1]
+        anom_rows: list[dict] = []
+        overall = work.groupby("_anom_period")["_val"].sum().reindex(periods, fill_value=0.0)
+        for a in detect_anomalies(overall):
+            anom_rows.append({**a, "scope": tr(lang, "大盘整体", "Overall")})
+        for dim in candidate_dims[:3]:
+            seg_vals = work[dim].dropna().astype(str).value_counts().head(12).index.tolist()
+            for seg in seg_vals:
+                seg_series = (
+                    work[work[dim].astype(str) == seg]
+                    .groupby("_anom_period")["_val"].sum()
+                    .reindex(periods, fill_value=0.0)
+                )
+                if seg_series.abs().sum() == 0:
+                    continue
+                for a in detect_anomalies(seg_series):
+                    anom_rows.append({**a, "scope": f"{dim}={seg}"})
+        if anom_rows:
+            anom_rows.sort(key=lambda r: -abs(r["z"]))
+            top = anom_rows[0]
+            tables[tr(lang, f"{anom_label_zh}异常点检测表", f"{anom_label_en} Anomaly Detection")] = pd.DataFrame(
+                [
+                    {
+                        tr(lang, "范围", "Scope"): r["scope"],
+                        tr(lang, "周期", "Period"): r["period"],
+                        tr(lang, "实际值", "Actual"): r["actual"],
+                        tr(lang, "期望值(滚动中位数)", "Expected (Rolling Median)"): r["expected"],
+                        tr(lang, "偏离幅度(%)", "Deviation (%)"): r["deviation_pct"],
+                        tr(lang, "稳健Z值", "Robust Z"): r["z"],
+                    }
+                    for r in anom_rows[:20]
+                ]
+            )
+            insights.append(
+                InsightCard(
+                    module=tr(lang, "异常检测", "Anomaly Detection"),
+                    title=tr(
+                        lang,
+                        f"检出 {len(anom_rows)} 个{anom_label_zh}异常点，最显著：{top['scope']} 于 {top['period']} 偏离 {top['deviation_pct']:+.1f}%",
+                        f"{len(anom_rows)} {anom_label_en.lower()} anomalies detected; strongest: {top['scope']} at {top['period']} ({top['deviation_pct']:+.1f}%)",
+                    ),
+                    severity="warning" if top["deviation_pct"] < 0 else "info",
+                    finding=tr(
+                        lang,
+                        f"滚动中位数+MAD 稳健检测（|Z|≥3.5 且偏离≥25%）：{top['scope']} 在 {top['period']} 实际 {top['actual']:,.2f}，期望 {top['expected']:,.2f}，偏离 {top['deviation_pct']:+.1f}%（Z={top['z']:.2f}）。完整清单见异常点检测表。",
+                        f"Rolling-median + MAD detection (|Z|>=3.5 and deviation>=25%): {top['scope']} at {top['period']} was {top['actual']:,.2f} vs expected {top['expected']:,.2f} ({top['deviation_pct']:+.1f}%, Z={top['z']:.2f}). See the anomaly table for the full list.",
+                    ),
+                    root_cause=tr(
+                        lang,
+                        "异常点是统计偏离信号，不等于因果结论；需结合投放、库存、价格与活动日历核实。",
+                        "An anomaly is a statistical deviation signal, not a causal finding; verify against campaigns, inventory, pricing, and the activity calendar.",
+                    ),
+                    action=tr(
+                        lang,
+                        f"优先核查 {top['scope']} 在 {top['period']} 前后的运营动作与数据采集是否正常。",
+                        f"First audit operations and data collection for {top['scope']} around {top['period']}.",
+                    ),
+                )
+            )
 
     return AnalysisSection(
         key="attribution",

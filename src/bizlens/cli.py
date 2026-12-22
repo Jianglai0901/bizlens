@@ -104,6 +104,7 @@ def analyze_cmd(
     mapping: Optional[Path] = typer.Option(None, "--mapping", help="字段映射 JSON 文件（跳过自动识别，复用已确认口径）"),
     save_mapping: Optional[Path] = typer.Option(None, "--save-mapping", help="将本次字段映射保存为 JSON 供复用"),
     max_rows: int = typer.Option(200_000, "--max-rows", help="大表采样上限行数（0 表示不采样、全量分析）"),
+    funnel_stages: Optional[Path] = typer.Option(None, "--funnel-stages", help="自定义漏斗阶段词表 JSON（关键词组数组，按漏斗顺序）"),
 ) -> None:
     """对本地 CSV / Excel / Parquet 或原始杂乱文件夹/.zip 包执行自动规整与一键商业分析。"""
     norm_lang = "en" if lang.strip().lower().startswith("en") else "zh"
@@ -122,7 +123,14 @@ def analyze_cmd(
         except Exception as exc:  # noqa: BLE001 - friendly CLI error, no traceback
             console.print(f"[bold red]❌ 字段映射文件无效 {mapping}: {exc}[/bold red]")
             raise typer.Exit(code=1) from None
-    report = run_one_click_analysis(df, dataset_name=name, schema=schema, lang=norm_lang, max_rows=max_rows or None)
+    stage_keywords = None
+    if funnel_stages is not None:
+        try:
+            stage_keywords = json.loads(funnel_stages.read_text(encoding="utf-8"))
+        except Exception as exc:  # noqa: BLE001 - friendly CLI error
+            console.print(f"[bold red]❌ 漏斗词表文件无效 {funnel_stages}: {exc}[/bold red]")
+            raise typer.Exit(code=1) from None
+    report = run_one_click_analysis(df, dataset_name=name, schema=schema, lang=norm_lang, max_rows=max_rows or None, funnel_stage_keywords=stage_keywords)
     if save_mapping is not None:
         save_mapping.parent.mkdir(parents=True, exist_ok=True)
         save_mapping.write_text(

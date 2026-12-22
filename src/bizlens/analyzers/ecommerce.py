@@ -279,6 +279,35 @@ def run_ecommerce_analysis(
 
             tables[tr(lang, "RFM八大用户价值分层汇总表", "8-Segment RFM Customer Value Summary")] = rfm_summary
 
+            # Threshold transparency: publish the exact cut points used,
+            # so the segmentation is auditable and reproducible.
+            tables[tr(lang, "RFM分层阈值说明表", "RFM Segmentation Thresholds")] = pd.DataFrame(
+                [
+                    {
+                        tr(lang, "维度", "Dimension"): tr(lang, "R 最近购买（天）", "R Recency (days)"),
+                        tr(lang, "切分阈值", "Threshold"): round(r_thresh, 2),
+                        tr(lang, "高价值判定", "High-Value Rule"): tr(lang, f"未购天数 ≤ {r_thresh:.1f} 天", f"days since last purchase <= {r_thresh:.1f}"),
+                        tr(lang, "阈值来源", "Source"): tr(lang, "全体用户中位数", "Median across users"),
+                    },
+                    {
+                        tr(lang, "维度", "Dimension"): tr(lang, "F 购买频次（次）", "F Frequency (orders)"),
+                        tr(lang, "切分阈值", "Threshold"): round(f_thresh, 2),
+                        tr(lang, "高价值判定", "High-Value Rule"): tr(lang, f"频次 > {f_thresh:.2f} 次", f"frequency > {f_thresh:.2f}"),
+                        tr(lang, "阈值来源", "Source"): tr(
+                            lang,
+                            "全体用户中位数" if f_med > 1.0 else "中位数≤1 时改用均值（避免无人达标）",
+                            "Median across users" if f_med > 1.0 else "Mean (median<=1 fallback)",
+                        ),
+                    },
+                    {
+                        tr(lang, "维度", "Dimension"): tr(lang, "M 累计消费金额", "M Monetary (total spend)"),
+                        tr(lang, "切分阈值", "Threshold"): round(m_thresh, 2),
+                        tr(lang, "高价值判定", "High-Value Rule"): tr(lang, f"累计消费 > {m_thresh:,.2f}", f"total spend > {m_thresh:,.2f}"),
+                        tr(lang, "阈值来源", "Source"): tr(lang, "全体用户中位数", "Median across users"),
+                    },
+                ]
+            )
+
             fig_rfm = go.Figure()
             fig_rfm.add_trace(
                 go.Bar(

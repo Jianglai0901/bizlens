@@ -131,8 +131,37 @@ def _is_binary_series(series: pd.Series) -> bool:
     return norm.issubset(allowed)
 
 
-def order_funnel_stages(df: pd.DataFrame, event_col: str, user_col: Optional[str] = None) -> list[str]:
-    """Order funnel stages using semantic progression first, falling back to user reach descending."""
+def normalize_stage_keywords(
+    stage_keywords: "list[list[str]] | dict | None",
+) -> list[tuple[int, list[str]]]:
+    """Normalize custom funnel keywords to (rank, keywords) pairs.
+
+    Accepts a list of keyword groups in funnel order
+    (``[["挂号"], ["就诊"], ["缴费"]]``) or a dict mapping rank/position to
+    keywords. ``None`` returns the built-in dictionary unchanged.
+    """
+    if not stage_keywords:
+        return FUNNEL_STAGE_RANK
+    if isinstance(stage_keywords, dict):
+        items = sorted(stage_keywords.items(), key=lambda kv: str(kv[0]))
+        groups = [v if isinstance(v, list) else [v] for _, v in items]
+    else:
+        groups = [g if isinstance(g, list) else [g] for g in stage_keywords]
+    return [(i + 1, [str(k).lower() for k in g]) for i, g in enumerate(groups) if g]
+
+
+def order_funnel_stages(
+    df: pd.DataFrame,
+    event_col: str,
+    user_col: Optional[str] = None,
+    stage_keywords: "list[list[str]] | dict | None" = None,
+) -> list[str]:
+    """Order funnel stages using semantic progression first, falling back to user reach descending.
+
+    ``stage_keywords`` overrides the built-in dictionary (e.g. medical or
+    education funnels); when omitted, behavior is exactly as before.
+    """
+    rank_table = normalize_stage_keywords(stage_keywords)
     stages = [str(x) for x in df[event_col].dropna().unique().tolist()]
     if not stages:
         return []
@@ -145,7 +174,7 @@ def order_funnel_stages(df: pd.DataFrame, event_col: str, user_col: Optional[str
     def stage_sort_key(stage_name: str) -> tuple[int, float]:
         s_low = stage_name.lower()
         matched_rank = 99
-        for rank, keywords in FUNNEL_STAGE_RANK:
+        for rank, keywords in rank_table:
             if any(kw in s_low for kw in keywords):
                 matched_rank = rank
                 break
@@ -167,7 +196,7 @@ class SmartSchemaMapper:
     """Heuristic + statistical column role detector."""
 
     @classmethod
-    def infer(cls, df: pd.DataFrame) -> SchemaMapping:
+    def infer(cls, df: pd.DataFrame, funnel_stage_keywords=None) -> SchemaMapping:
         mapping = SchemaMapping()
         if df.empty:
             return mapping
@@ -267,7 +296,7 @@ class SmartSchemaMapper:
             if 3 <= nunique <= 15 and _matches_any(col, ROLE_PATTERNS["event_col"]):
                 mapping.event_col = col
                 used_cols.add(col)
-                mapping.funnel_stages = order_funnel_stages(df, col, mapping.user_id)
+                mapping.funnel_stages = order_funnel_stages(df, col, mapping.user_id, stage_keywords=funnel_stage_keywords)
                 mapping.confidence_notes["event_col"] = (
                     f"自动识别行为事件列 `{col}`，链路顺序: {' -> '.join(mapping.funnel_stages)}"
                 )

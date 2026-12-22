@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- 分析深度：时间序列异常检测（滚动中位数+MAD，大盘与分群序列，异常表+洞察）；漏斗阶段词典可配置（引擎参数/CLI --funnel-stages）；RFM 分层阈值透明化（阈值说明表）。
 - UI 拆分：app.py（1,633 行）按职责拆为 common/sidebar/workbench/results/export/skill_studio，app.py 瘦身为入口编排，行为不变（元素清单对比一致）。
 - 大表采样：超过 20 万行自动随机采样（固定种子可复现），manifest 记录口径，报告首条洞察明示样本口径；CLI `--max-rows` 可调，0 为全量。
 - UI 冒烟测试：Streamlit AppTest 覆盖启动、演示数据加载、下钻与导出区。
