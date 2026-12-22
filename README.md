@@ -5,6 +5,13 @@
   <img src="https://img.shields.io/badge/Streamlit-Interactive_Workbench-FF4B4B?logo=streamlit&logoColor=white" alt="Streamlit"/>
   <img src="https://img.shields.io/badge/CLI-Typer_%2B_Rich-10B981" alt="CLI"/>
   <img src="https://img.shields.io/badge/License-MIT-F59E0B" alt="MIT License"/>
+  <a href="https://github.com/Jianglai0901/bizlens/actions/workflows/ci.yml"><img src="https://github.com/Jianglai0901/bizlens/actions/workflows/ci.yml/badge.svg" alt="CI"/></a>
+</p>
+
+<p align="center">
+  <b>🚀 <a href="https://bizlens-3h9uu3fckj4dnf9ftvxm9z.streamlit.app/">在线演示（免登录）</a></b>
+  · 已用 <b>181 份真实公开数据集</b>验证（见 <a href="docs/VALIDATION.md">验证报告</a>）
+  · 62 个回归测试
 </p>
 
 **BizLens** 是一款专为**业务数据分析师（Business / Product Data Analyst）**打造的一键式商业数据分析开源软件。
@@ -171,3 +178,8 @@ uv run pytest -v
 ## 📄 开源协议
 
 本项目基于 [MIT License](LICENSE) 开源，欢迎提交 Issue 与 Pull Request 扩展更多垂直行业分析模板（如广告投放归因、库存周转预警、SaaS 订阅流失预测等）。
+
+
+## 🧩 Skill 示例
+
+内置 Skill 聚焦电商增长与产品 A/B；`skills/examples/` 下有临床/医院场景的示例 Skill，演示如何把同一引擎迁移到其他行业。
