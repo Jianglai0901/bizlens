@@ -11,6 +11,29 @@ from bizlens.core.i18n import tr
 from bizlens.core.models import AnalysisSection, InsightCard, SchemaMapping
 from bizlens.core.dates import parse_datetime_series, safe_span_days
 from bizlens.core.anomaly import detect_anomalies
+import re
+
+# Level/rate metrics must be averaged, never summed across time: summing
+# daily closes invents a fake crash when the last month is incomplete
+# (S&P 500 "fell" 27% in real-data round 2). Order amounts still sum.
+_LEVEL_PATTERNS = [
+    r"(^|_)(close|open|high|low|price|rate|ratio|share|prevalence|temperature)($|_)",
+    r"(%|per capita|per 100|per 1,000|average|mean)",
+    r"(收盘|开盘|最高价|最低价|价格|汇率|净值|利率|准备金率|调整后|占比|患病率|人均|平均|气温|温度|涨跌幅)",
+]
+
+
+def _is_level_metric(metric_col: str) -> bool:
+    low = metric_col.lower()
+    return any(re.search(pat, low) for pat in _LEVEL_PATTERNS)
+
+
+def _panel_entity_col(df: pd.DataFrame, schema: SchemaMapping) -> Optional[str]:
+    for col in list(schema.dimensions) + list(df.columns):
+        if col in df.columns and re.fullmatch(r"(entity|country|country_name|国家|国家名称|实体)", str(col).strip(), flags=re.IGNORECASE):
+            if df[col].nunique(dropna=True) >= 5:
+                return col
+    return None
 
 
 PLOTLY_TEMPLATE = "plotly_white"
@@ -30,9 +53,11 @@ def run_attribution_analysis(
 
     work = df.copy()
     work["_dt"] = parse_datetime_series(work[ts_col])
-    work["_val"] = pd.to_numeric(work[metric_col], errors="coerce").fillna(0.0)
+    if getattr(work["_dt"].dtype, "tz", None) is not None:
+        work["_dt"] = work["_dt"].dt.tz_localize(None)
+    work["_val"] = pd.to_numeric(work[metric_col], errors="coerce")
     work = work.dropna(subset=["_dt"])
-    if work.empty or work["_val"].abs().sum() == 0:
+    if work.empty or work["_val"].abs().sum(skipna=True) == 0:
         # All-missing / all-zero metric: a trend of zeros is not a finding.
         return None
 
@@ -50,11 +75,18 @@ def run_attribution_analysis(
 
     work["_day"] = work["_dt"].dt.date
 
+    panel_col = _panel_entity_col(work, schema)
+    level_mode = _is_level_metric(metric_col) or panel_col is not None
+    agg_func = "mean" if level_mode else "sum"
+    agg_zh = "均值" if level_mode else "总额"
+    agg_en = "Mean" if level_mode else "Total"
     agg_dict: dict = {
-        "metric_sum": ("_val", "sum"),
+        "metric_sum": ("_val", agg_func),
         "record_cnt": ("_val", "count"),
         "active_days": ("_day", "nunique"),
     }
+    if panel_col:
+        agg_dict["entity_cnt"] = (panel_col, "nunique")
     if schema.user_id and schema.user_id in work.columns:
         agg_dict["unique_users"] = (schema.user_id, "nunique")
 
@@ -68,19 +100,51 @@ def run_attribution_analysis(
     trend_df[c_pop_pct] = (trend_df["metric_sum"].pct_change() * 100.0).round(2)
 
     median_days = float(trend_df["active_days"].median())
-    if len(trend_df) >= 3 and freq_zh != "日度" and trend_df.iloc[-1]["active_days"] < max(2.0, median_days * 0.45):
-        curr_idx = len(trend_df) - 2
-        prev_idx = len(trend_df) - 3
-    else:
-        curr_idx = len(trend_df) - 1
-        prev_idx = len(trend_df) - 2
+    curr_idx = len(trend_df) - 1
+    # Drop trailing incomplete period: comparing a partial month sum to a
+    # full month invents a crash (daily views to Dec 21 vs November), and
+    # a panel period covering few entities invents a trend (diabetes
+    # +791% from coverage growth alone).
+    while curr_idx >= 2 and freq_zh != "日度":
+        last = trend_df.iloc[curr_idx]
+        incomplete = last["active_days"] < max(2.0, median_days * 0.45)
+        if not incomplete and not level_mode and freq_zh == "月度":
+            period_end = pd.Period(str(last["_period"]), freq="M").end_time
+            incomplete = work["_dt"].max() < period_end - pd.Timedelta(days=2) and last["active_days"] < median_days * 0.9
+        if panel_col and "entity_cnt" in trend_df.columns:
+            incomplete = incomplete or last["entity_cnt"] < float(trend_df["entity_cnt"].max()) * 0.5
+        if not incomplete:
+            break
+        curr_idx -= 1
+    prev_idx = curr_idx - 1
 
     curr_period = str(trend_df.loc[curr_idx, "_period"])
     prev_period = str(trend_df.loc[prev_idx, "_period"])
     curr_total = float(trend_df.loc[curr_idx, "metric_sum"])
     prev_total = float(trend_df.loc[prev_idx, "metric_sum"])
+    coverage_note_zh = coverage_note_en = ""
+    if panel_col:
+        _prev_e = set(work.loc[work["_period"] == prev_period, panel_col].dropna().astype(str))
+        _curr_e = set(work.loc[work["_period"] == curr_period, panel_col].dropna().astype(str))
+        _common = _prev_e & _curr_e
+        if len(_common) >= 3:
+            _mask = work[panel_col].astype(str).isin(_common)
+            prev_total = float(work.loc[_mask & (work["_period"] == prev_period), "_val"].mean())
+            curr_total = float(work.loc[_mask & (work["_period"] == curr_period), "_val"].mean())
+            coverage_note_zh = f"面板数据同口径对比：仅比较两期共同覆盖的 {len(_common)} 个实体（基期 {len(_prev_e)}、当期 {len(_curr_e)}），指标取实体均值而非跨实体求和。"
+            coverage_note_en = f"Like-for-like panel comparison over {len(_common)} entities present in both periods (baseline {len(_prev_e)}, current {len(_curr_e)}); metric is the entity mean, not a cross-entity sum."
+        else:
+            coverage_note_zh = "面板数据覆盖实体过少，均值对比仅供参考。"
+            coverage_note_en = "Panel coverage is thin; mean comparison is indicative only."
     total_delta = curr_total - prev_total
     total_pct = (total_delta / prev_total * 100.0) if prev_total != 0 else 0.0
+    # Percent change is meaningless when the baseline is near zero or the
+    # sign flips (mean temperature crossing 0, snapshot cohorts): report
+    # the absolute delta instead of a five-digit percentage.
+    pct_meaningful = prev_total != 0 and (prev_total > 0) == (curr_total > 0) and abs(total_pct) <= 500
+    pct_label = f"{total_pct:+.2f}%" if pct_meaningful else tr(lang, "基期接近零，百分比不具参考意义", "baseline near zero; % not meaningful")
+    pct_title = f"{abs(total_pct):.2f}%" if pct_meaningful else tr(lang, f"{abs(total_delta):,.2f}（基期接近零）", f"{abs(total_delta):,.2f} (baseline near zero)")
+    pct_inline = f" ({total_pct:+.2f}%)" if pct_meaningful else tr(lang, "（基期接近零，百分比不具参考意义）", " (baseline near zero; % not meaningful)")
 
     figures: dict[str, go.Figure] = {}
 
@@ -89,7 +153,7 @@ def run_attribution_analysis(
         go.Bar(
             x=trend_df["_period"],
             y=trend_df["metric_sum"].round(2),
-            name=tr(lang, f"{metric_col} 汇总", f"Total {metric_col}"),
+            name=tr(lang, f"{metric_col} {agg_zh}", f"{agg_en} {metric_col}"),
             marker_color="#3B82F6",
             opacity=0.82,
         )
@@ -117,7 +181,7 @@ def run_attribution_analysis(
     fig_trend.update_layout(
         title=tr(lang, f"{freq_label}核心指标趋势监控 ({metric_col})", f"{freq_label} Metric Trend ({metric_col})"),
         xaxis=dict(title=tr(lang, f"{freq_label}周期", f"{freq_label} Period")),
-        yaxis=dict(title=tr(lang, f"{metric_col} 总额", f"Total {metric_col}")),
+        yaxis=dict(title=tr(lang, f"{metric_col} {agg_zh}", f"{agg_en} {metric_col}")),
         template=PLOTLY_TEMPLATE,
         height=400,
         legend=dict(orientation="h", y=1.12),
@@ -131,7 +195,7 @@ def run_attribution_analysis(
     best_dim_df: Optional[pd.DataFrame] = None
     best_concentration = -1.0
 
-    candidate_dims = [d for d in schema.dimensions if d in sub_df.columns]
+    candidate_dims = [d for d in schema.dimensions if d in sub_df.columns and d != panel_col and sub_df[d].nunique(dropna=True) <= 50]
     if schema.item_id and schema.item_id in sub_df.columns and sub_df[schema.item_id].nunique() <= 30:
         candidate_dims.append(schema.item_id)
 
@@ -146,7 +210,7 @@ def run_attribution_analysis(
     for dim in candidate_dims:
         tmp = sub_df.copy()
         tmp[dim] = tmp[dim].fillna(tr(lang, "未知/缺失", "Unknown")).astype(str)
-        piv = tmp.pivot_table(index=dim, columns="_period", values="_val", aggfunc="sum", fill_value=0.0)
+        piv = tmp.pivot_table(index=dim, columns="_period", values="_val", aggfunc=agg_func, fill_value=0.0)
         for p in (prev_period, curr_period):
             if p not in piv.columns:
                 piv[p] = 0.0
@@ -177,7 +241,7 @@ def run_attribution_analysis(
         tr(lang, f"{freq_label}趋势汇总表", f"{freq_label} Trend Summary"): trend_df.rename(
             columns={
                 "_period": tr(lang, "周期", "Period"),
-                "metric_sum": tr(lang, f"{metric_col}总额", f"Total {metric_col}"),
+                "metric_sum": tr(lang, f"{metric_col}{agg_zh}", f"{agg_en} {metric_col}"),
                 "record_cnt": tr(lang, "记录笔数", "Records"),
                 "active_days": tr(lang, "覆盖天数", "Active Days"),
                 "unique_users": tr(lang, "去重用户数", "Unique Users"),
@@ -258,14 +322,14 @@ def run_attribution_analysis(
                 module=tr(lang, "趋势与异动归因", "Trend & Attribution"),
                 title=tr(
                     lang,
-                    f"{curr_period} 核心指标环比{dir_zh} {abs(total_pct):.2f}%",
-                    f"{curr_period} metric {dir_en} by {abs(total_pct):.2f}% PoP",
+                    f"{curr_period} 核心指标环比{dir_zh} {pct_title}",
+                    f"{curr_period} metric {dir_en} by {pct_title} PoP",
                 ),
                 severity="warning" if total_pct < -5.0 else ("success" if total_pct > 5.0 else "info"),
                 finding=tr(
                     lang,
-                    f"对比 {prev_period} ({prev_total:,.2f}) 与 {curr_period} ({curr_total:,.2f})，`{metric_col}` 净变动 {total_delta:+,.2f} ({total_pct:+.2f}%)。",
-                    f"Comparing {prev_period} ({prev_total:,.2f}) to {curr_period} ({curr_total:,.2f}), `{metric_col}` changed by {total_delta:+,.2f} ({total_pct:+.2f}%).",
+                    f"对比 {prev_period} ({prev_total:,.2f}) 与 {curr_period} ({curr_total:,.2f})，`{metric_col}` 净变动 {total_delta:+,.2f}{pct_inline}。" + coverage_note_zh,
+                    f"Comparing {prev_period} ({prev_total:,.2f}) to {curr_period} ({curr_total:,.2f}), `{metric_col}` changed by {total_delta:+,.2f}{pct_inline}. " + coverage_note_en,
                 ),
                 root_cause=tr(
                     lang,
@@ -287,14 +351,14 @@ def run_attribution_analysis(
                 module=tr(lang, "趋势监控", "Trend Monitoring"),
                 title=tr(
                     lang,
-                    f"{curr_period} 核心指标环比{dir_zh} {abs(total_pct):.2f}%",
-                    f"{curr_period} metric {dir_en} by {abs(total_pct):.2f}% PoP",
+                    f"{curr_period} 核心指标环比{dir_zh} {pct_title}",
+                    f"{curr_period} metric {dir_en} by {pct_title} PoP",
                 ),
                 severity="warning" if total_pct < -5.0 else "info",
                 finding=tr(
                     lang,
-                    f"`{metric_col}` 从 {prev_period} 的 {prev_total:,.2f} 变动至 {curr_period} 的 {curr_total:,.2f} ({total_pct:+.2f}%)。",
-                    f"`{metric_col}` moved from {prev_total:,.2f} ({prev_period}) to {curr_total:,.2f} ({curr_period}) ({total_pct:+.2f}%).",
+                    f"`{metric_col}` 从 {prev_period} 的 {prev_total:,.2f} 变动至 {curr_period} 的 {curr_total:,.2f} ({total_pct:+.2f}%)。" + coverage_note_zh,
+                    f"`{metric_col}` moved from {prev_total:,.2f} ({prev_period}) to {curr_total:,.2f} ({curr_period}) {pct_inline}. " + coverage_note_en,
                 ),
                 root_cause=tr(
                     lang,
@@ -310,11 +374,23 @@ def run_attribution_analysis(
         )
 
     # --- Anomaly detection (rolling median + MAD) ---
-    # Weekly series when the span allows it (daily is too noisy for segment
-    # series, monthly too coarse); daily otherwise. Overall series plus
-    # per-segment series for candidate dimensions, so a collapsing channel
-    # is named, not just a dipping total.
-    if span_days >= 56:
+    # Native-frequency series: yearly/monthly panel data must not be
+    # resampled to fake weeks (round-2: 42 datasets got pseudo week
+    # dates and absurd deviations). Daily order data still aggregates
+    # to weekly when the span allows, so a collapsing channel is named.
+    _uniq_days = np.sort(work["_dt"].dt.normalize().unique())
+    _gaps = np.diff(_uniq_days).astype("timedelta64[D]").astype(float) if len(_uniq_days) > 2 else np.array([1.0])
+    _median_gap = float(np.median(_gaps)) if len(_gaps) else 1.0
+    if _median_gap >= 300:
+        anom_freq, anom_label_zh, anom_label_en = "Y", "年度", "Yearly"
+        work["_anom_period"] = work["_dt"].dt.strftime("%Y")
+    elif _median_gap >= 25:
+        anom_freq, anom_label_zh, anom_label_en = "M", "月度", "Monthly"
+        work["_anom_period"] = work["_dt"].dt.to_period("M").astype(str)
+    elif _median_gap >= 6:
+        anom_freq, anom_label_zh, anom_label_en = "W", "周度", "Weekly"
+        work["_anom_period"] = work["_dt"].dt.to_period("W").apply(lambda p: str(p.start_time.date()))
+    elif span_days >= 56:
         anom_freq, anom_label_zh, anom_label_en = "W", "周度", "Weekly"
         work["_anom_period"] = work["_dt"].dt.to_period("W").apply(lambda p: str(p.start_time.date()))
     elif span_days >= 14:
@@ -324,15 +400,20 @@ def run_attribution_analysis(
         anom_freq = None
     if anom_freq:
         periods = sorted(work["_anom_period"].unique())
-        # Drop a trailing partial period (fewer active days) to avoid
-        # flagging an incomplete week/day as a collapse.
-        if len(periods) >= 9:
+        if len(periods) >= 9 and anom_freq in ("W", "D"):
             last_days = work[work["_anom_period"] == periods[-1]]["_day"].nunique()
             typical = work.groupby("_anom_period")["_day"].nunique().median()
             if last_days < max(2.0, typical * 0.45):
                 periods = periods[:-1]
         anom_rows: list[dict] = []
-        overall = work.groupby("_anom_period")["_val"].sum().reindex(periods, fill_value=0.0)
+        # Mean-mode series: missing periods stay missing (no zero fill);
+        # sum-mode daily/weekly: zero-fill is a real zero.
+        _fill = 0.0 if agg_func == "sum" else np.nan
+        overall = work.groupby("_anom_period")["_val"].agg(agg_func).reindex(periods)
+        if agg_func == "sum":
+            overall = overall.fillna(0.0)
+        else:
+            overall = overall.dropna()
         for a in detect_anomalies(overall):
             anom_rows.append({**a, "scope": tr(lang, "大盘整体", "Overall")})
         for dim in candidate_dims[:3]:
@@ -340,10 +421,14 @@ def run_attribution_analysis(
             for seg in seg_vals:
                 seg_series = (
                     work[work[dim].astype(str) == seg]
-                    .groupby("_anom_period")["_val"].sum()
-                    .reindex(periods, fill_value=0.0)
+                    .groupby("_anom_period")["_val"].agg(agg_func)
+                    .reindex(periods)
                 )
-                if seg_series.abs().sum() == 0:
+                if agg_func == "sum":
+                    seg_series = seg_series.fillna(0.0)
+                else:
+                    seg_series = seg_series.dropna()
+                if seg_series.abs().sum(skipna=True) == 0:
                     continue
                 for a in detect_anomalies(seg_series):
                     anom_rows.append({**a, "scope": f"{dim}={seg}"})
@@ -390,6 +475,23 @@ def run_attribution_analysis(
                 )
             )
 
+    # Snapshot caution: publish/creation time is not observation time.
+    if re.search(r"(publish|created|release|发行|发布时间|创建时间|上架)", ts_col, flags=re.IGNORECASE):
+        insights.append(
+            InsightCard(
+                module=tr(lang, "趋势与异动归因", "Trend & Attribution"),
+                title=tr(lang, "时间轴为发布时间，趋势结论需谨慎", "Timestamp is publish time; read trends with caution"),
+                severity="info",
+                finding=tr(
+                    lang,
+                    f"时间字段 `{ts_col}` 是内容发布时间而非观测/上榜时间，榜单快照类数据的周期对比反映的是不同年代作品的构成差异，不代表指标随时间的变化。",
+                    f"`{ts_col}` is content publish time, not observation time; period comparisons on chart snapshots reflect cohort composition, not metric movement over time.",
+                ),
+                root_cause=tr(lang, "快照数据缺少多次观测时间。", "Snapshot data lacks repeated observation timestamps."),
+                action=tr(lang, "如需趋势结论，请提供多期快照或真实观测时间字段。", "Provide multi-period snapshots or a true observation timestamp for trend claims."),
+            )
+        )
+
     return AnalysisSection(
         key="attribution",
         title=tr(lang, "📉 时间趋势监控与指标异动归因", "📉 Time-Series Trend & Attribution"),
@@ -400,9 +502,10 @@ def run_attribution_analysis(
         ),
         summary_kpis={
             tr(lang, "聚合粒度", "Granularity"): freq_label,
-            tr(lang, "基期总额", "Baseline Total"): f"{prev_total:,.2f}",
-            tr(lang, "当期总额", "Current Total"): f"{curr_total:,.2f}",
-            tr(lang, "当期环比变动", "PoP Change"): f"{total_pct:+.2f}%",
+            tr(lang, f"基期{agg_zh}", f"Baseline {agg_en}"): f"{prev_total:,.2f}",
+            tr(lang, f"当期{agg_zh}", f"Current {agg_en}"): f"{curr_total:,.2f}",
+            tr(lang, "聚合口径", "Aggregation"): tr(lang, "均值（水平/比率类指标）" if level_mode else "求和", "Mean (level/rate metric)" if level_mode else "Sum"),
+            tr(lang, "当期环比变动", "PoP Change"): pct_label,
             tr(lang, "首要归因维度", "Top Driver Dim"): best_dim or tr(lang, "无可用维度", "N/A"),
         },
         tables=tables,

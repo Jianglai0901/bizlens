@@ -19,12 +19,26 @@ def parse_datetime_series(series: pd.Series) -> pd.Series:
         return pd.to_datetime(series, errors="coerce")
     if pd.api.types.is_numeric_dtype(series):
         vals = pd.to_numeric(series, errors="coerce")
-        # Integer calendar years (1960..2024) are a yearly time axis;
-        # pd.to_datetime would read them as nanoseconds since epoch.
-        if vals.notna().any() and vals.dropna().between(1900, 2100).mean() > 0.9:
+        _v = vals.dropna()
+        # YYYY.M float periods (全社会用电量 统计时间=2003.12): fractional
+        # part is the month (.1 ambiguous Jan/Oct as float; read as Jan).
+        if len(_v) and _v.between(1900, 2100).mean() > 0.9 and (_v % 1 != 0).mean() > 0.5:
+            _frac = ((_v - _v.astype(int)) * 100).round()
+            _month = _frac.where(_frac.isin([11, 12]), (_frac / 10).round())  # .11/.12=Nov/Dec, .1-.9=Jan-Sep
+            if _month.between(1, 12).mean() > 0.9:
+                text = _v.astype(int).astype(str) + "-" + _month.astype(int).astype(str).str.zfill(2) + "-01"
+                return pd.Series(pd.to_datetime(text, errors="coerce"), index=_v.index).reindex(series.index)
+        # Integer calendar years are a yearly time axis; pd.to_datetime
+        # would read them as nanoseconds since epoch.
+        if len(_v) and (_v % 1 == 0).all() and _v.between(1000, 2100).mean() > 0.9:
             return pd.to_datetime(vals.astype("Int64").astype(str) + "-01-01", errors="coerce")
-        # Unix epoch seconds/milliseconds (Bilibili pubdate, MovieLens
-        # timestamp): pd.to_datetime would read them as nanoseconds.
+        # Compact YYYYMM / YYYYMMDD integers (NBS date=202611, SSE 20261221).
+        if len(_v) and (_v == _v.astype("int64")).all():
+            text = vals.astype("Int64").astype(str)
+            if text.str.fullmatch(r"(19|20)\d{2}(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])").mean() > 0.9:
+                return pd.to_datetime(text, format="%Y%m%d", errors="coerce")
+            if text.str.fullmatch(r"(19|20)\d{2}(0[1-9]|1[0-2])").mean() > 0.9:
+                return pd.to_datetime(text + "01", format="%Y%m%d", errors="coerce")
         med = vals.median()
         if pd.notna(med) and 1e9 <= med <= 2.1e9:
             return pd.to_datetime(vals, unit="s", errors="coerce")
@@ -46,6 +60,18 @@ def parse_datetime_series(series: pd.Series) -> pd.Series:
                 norm[0] + "-" + month.astype("Int64").astype(str).str.zfill(2) + "-01",
                 errors="coerce",
             )
+    # Compact YYYYMM / YYYYMMDD as strings.
+    _txt = series.dropna().astype(str).str.strip()
+    if len(_txt) and _txt.str.fullmatch(r"(19|20)\d{2}(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])").mean() > 0.9:
+        return pd.to_datetime(_txt, format="%Y%m%d", errors="coerce")
+    if len(_txt) and _txt.str.fullmatch(r"(19|20)\d{2}(0[1-9]|1[0-2])").mean() > 0.9:
+        return pd.to_datetime(_txt + "01", format="%Y%m%d", errors="coerce")
+    if len(_txt) and _txt.str.fullmatch(r"(19|20)\d{2}\.(1[0-2]|[1-9])").mean() > 0.9:
+        _parts = _txt.str.extract(r"(\d{4})\.(\d{1,2})")
+        return pd.Series(
+            pd.to_datetime(_parts[0] + "-" + _parts[1].str.zfill(2) + "-01", errors="coerce"),
+            index=_parts.index,
+        ).reindex(series.index)
     sample = series.dropna().astype(str).unique()[:5000]
     first_gt12 = second_gt12 = 0
     for value in sample:

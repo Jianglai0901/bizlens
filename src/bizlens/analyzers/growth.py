@@ -56,9 +56,15 @@ def run_cohort_analysis(
     elif span_days >= 21:
         u_zh, u_en, u_short = "周", "Weekly", "W"
         work["_p"] = work["_dt"].dt.to_period("W")
-    else:
+    elif span_days >= 2:
         u_zh, u_en, u_short = "日", "Daily", "D"
         work["_p"] = work["_dt"].dt.to_period("D")
+    else:
+        # Sub-day event samples (Taobao UserBehavior slice spans ~2 hours):
+        # hourly cohorts are the honest granularity; daily would collapse
+        # every user into one period and silently drop the module.
+        u_zh, u_en, u_short = "小时", "Hourly", "H"
+        work["_p"] = work["_dt"].dt.to_period("h")
 
     work = work[[uid_col, "_p"]].drop_duplicates()
     if len(work) <= int(work[uid_col].nunique()):

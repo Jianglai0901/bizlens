@@ -12,21 +12,25 @@ from bizlens.core.models import SchemaMapping
 
 ROLE_PATTERNS: dict[str, list[str]] = {
     "timestamp": [
-        r"(^|_)(date|time|dt|ts|timestamp|created|updated|day|month|pubdate|ctime|mtime)($|_)",
+        r"(^|_)(date|time|dt|ts|timestamp|created|updated|day|month|pubdate|ctime|mtime|epoch)(_ms|_s|_sec|_millis)?($|_)",
         r"(日期|时间|下单时间|注册时间|发生时间|支付时间|月份|季度)",
     ],
     "user_id": [
-        r"(^|_)(user|uid|customer|client|buyer|member|account|visitor)(_id|id)?($|_)",
+        r"(^|_)(user|uid|customer|client|buyer|member|visitor)(_id|id)?($|_)",
+        r"(^|_)account(_id|id|_no|no)($|_)",
         r"(用户|买家|客户|会员|访客)(id|编号|号)?",
     ],
     "order_id": [
-        r"(^|_)(order|trade|txn|transaction|invoice)(_id|id|_no|no)?($|_)",
+        r"(^|_)(order|txn|transaction|invoice)(_id|id|_no|no)?($|_)",
+        r"(^|_)trade(_id|id|_no|no)($|_)",
         r"(^|_)bill(_id|id|_no|no)($|_)",
         r"(订单|流水|交易)(id|编号|号)?",
     ],
     "metric": [
         r"(^|_)(gmv|amount|pay_amount|revenue|sales|price|payment|cost|spend|spending|expenditure|value|money|total|fee|charges|charge|fare|balance|income|salary|profit|passengers|gross|budget|cnt|count|points|pts|gdp)($|_)",
-        r"(金额|实付|营收|销售额|成交额|总价|客单|付费|花费|收入|播放|点赞|收藏|投币|转发|评论数)",
+        r"(金额|实付|营收|销售额|成交额|总价|客单|付费|花费|收入|播放|点赞|收藏|投币|转发|评论数|净值|增长率|热度|指数|评分|净流入|净额|流入资金|用电量|准备金率|调整后|收盘)",
+        r"(^|_)(rate|score|rating|popularity|heat|hot_index|heat_index|index|close|open|prevalence)($|_)",
+        r"(%|per capita|per 100)",
         r"(^|_)(view|views|like|likes|coin|favorite|share|danmaku|reply)($|_)",
     ],
     "quantity": [
@@ -77,19 +81,40 @@ def _matches_any(col: str, patterns: list[str]) -> bool:
 # Found by testing 64 real public datasets (flights/healthexp picked `year`,
 # Olist payments picked `payment_sequential`, customers picked zip prefix).
 _NON_METRIC_PATTERNS = [
-    r"(^|_)(year|years|timepoint|instant|sequential|gameorder|decimal_date)($|_)",
+    r"(^|_)(year|timepoint|instant|sequential|gameorder|decimal_date)($|_)",
+    r"^(years|month|months|season)$",
+    r"(^|_)(epoch|open_time|close_time)(_ms|_s)?($|_)",
     r"(^|_)(zip|zipcode|zip_code|postal|postcode|latitude|longitude|lat|lng|lon)($|_)",
     r"(name|description|title)_(length|lenght)($|_)",
     r"(^|_)(weight|depth)($|_)",
     r"(length|lenght|width|height|weight)_(cm|mm|m|g|kg)($|_)",
     r"^product_.*(length|lenght|width|height|weight)",
-    r"(^|_)(row_?id|index|unnamed|pubdate|ctime|mtime|timestamp)($|_)",
+    r"(^|_)(row_?id|row_?number|unnamed|pubdate|ctime|mtime|timestamp)($|_)",
+    r"^(序号|排名序号|行号)$",
+    r"(^|_)(cover|image|img|thumbnail|poster)($|_)",
+    r"(cover|image|img|thumbnail|poster)_(x|y|width|height)($|_)",
+    r"(^|_)(duration|duration_ms|duration_s|length_ms)($|_)",
 ]
 
 
 def _is_non_metric(col: str, df: pd.DataFrame) -> bool:
     if _matches_any(col, _NON_METRIC_PATTERNS):
         return True
+    # Bare `index` holding 1..N is a rank sequence (Baidu hotsearch
+    # evening snapshot), not a heat index; heat values are large/irregular.
+    if col.strip().lower() == "index" and pd.api.types.is_numeric_dtype(df[col]):
+        vals = pd.to_numeric(df[col], errors="coerce").dropna()
+        if len(vals) >= 5 and sorted(vals.tolist()) == list(range(1, len(vals) + 1)):
+            return True
+    # Epoch s/ms numeric columns are time axes even without a time-like
+    # name (Binance open_time_ms): integer, high-cardinality, median in
+    # the plausible epoch range.
+    if pd.api.types.is_numeric_dtype(df[col]):
+        vals = pd.to_numeric(df[col], errors="coerce").dropna()
+        if len(vals) >= 20 and (vals % 1 == 0).all():
+            med = vals.median()
+            if (1e9 <= med <= 2.1e9 or 1e12 <= med <= 2.1e12) and vals.nunique() > len(vals) * 0.5:
+                return True
     # X/Y coordinate pair (UCI forest-fires): neither is a metric/target.
     if col.strip().lower() in ("x", "y") and {"x", "y"} <= {str(c).strip().lower() for c in df.columns}:
         return True
@@ -117,6 +142,29 @@ def _is_parseable_datetime(series: pd.Series, sample_size: int = 200) -> bool:
         return True
     parsed = pd.to_datetime(sample, errors="coerce", format="mixed")
     return float(parsed.notna().mean()) >= 0.8
+
+
+def _compact_date_kind(series: pd.Series) -> Optional[str]:
+    """Detect YYYYMM / YYYYMMDD compact dates (NBS macro, SSE margin tables).
+
+    Only the shape is checked here; callers require a time-like column name
+    so plain 6/8-digit IDs are not mistaken for dates.
+    """
+    vals = series.dropna()
+    if vals.empty:
+        return None
+    if pd.api.types.is_numeric_dtype(vals):
+        nums = pd.to_numeric(vals, errors="coerce").dropna()
+        if nums.empty or not (nums == nums.astype("int64")).all():
+            return None
+        text = nums.astype("int64").astype(str)
+    else:
+        text = vals.astype(str).str.strip()
+    for kind, pattern in (("yyyymmdd", r"(19|20)\d{2}(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])"),
+                          ("yyyymm", r"(19|20)\d{2}(0[1-9]|1[0-2])")):
+        if text.str.fullmatch(pattern).mean() > 0.9:
+            return kind
+    return None
 
 
 def _is_binary_series(series: pd.Series) -> bool:
@@ -209,9 +257,9 @@ class SmartSchemaMapper:
         for col in df.columns:
             # Integer calendar-year column (GDP/population/flights tables):
             # a time axis, not a metric.
-            if _matches_any(col, [r"(^|_)(year|年度|年份)($|_)"]) and pd.api.types.is_numeric_dtype(df[col]):
+            if _matches_any(col, [r"(^|_)(year|season|年度|年份)($|_)"]) and pd.api.types.is_numeric_dtype(df[col]):
                 vals = pd.to_numeric(df[col], errors="coerce").dropna()
-                if len(vals) and vals.between(1900, 2100).mean() > 0.9:
+                if len(vals) and vals.between(1000, 2100).mean() > 0.9 and (vals % 1 == 0).all():
                     ts_candidates.append((1, col))  # real date columns outrank bare years
                     continue
             # Unix epoch seconds/ms with a time-like name (Bilibili pubdate,
@@ -222,6 +270,25 @@ class SmartSchemaMapper:
                 if med is not None and (1e9 <= med <= 2.1e9 or 1e12 <= med <= 2.1e12):
                     ts_candidates.append((2, col))
                     continue
+            # Compact YYYYMM / YYYYMMDD integers with a time-like name
+            # (NBS 城镇调查失业率 date=202611, SSE 信用交易日期=20261221).
+            if _matches_any(col, ROLE_PATTERNS["timestamp"]) and _compact_date_kind(df[col]):
+                ts_candidates.append((2, col))
+                continue
+            if pd.api.types.is_numeric_dtype(df[col]):
+                vals = pd.to_numeric(df[col], errors="coerce").dropna()
+                if len(vals) >= 20 and (vals % 1 == 0).all():
+                    med = vals.median()
+                    if (1e9 <= med <= 2.1e9 or 1e12 <= med <= 2.1e12) and vals.nunique() > len(vals) * 0.5:
+                        ts_candidates.append((1, col))
+                        continue
+                # YYYY.M float period with a time-like name (统计时间=2003.12)
+                if _matches_any(col, ROLE_PATTERNS["timestamp"]) and len(vals) and vals.between(1900, 2100).mean() > 0.9 and (vals % 1 != 0).mean() > 0.5:
+                    _frac = ((vals - vals.astype(int)) * 100).round()
+                    _month = _frac.where(_frac.isin([11, 12]), (_frac / 10).round())
+                    if _month.between(1, 12).mean() > 0.9:
+                        ts_candidates.append((2, col))
+                        continue
             if _is_parseable_datetime(df[col]):
                 score = 2 if _matches_any(col, ROLE_PATTERNS["timestamp"]) else 1
                 ts_candidates.append((score, col))
@@ -312,9 +379,15 @@ class SmartSchemaMapper:
         ]
         # Prefer explicit metric name match; strong amount-like names beat
         # generic ones (Olist payment_value over payment_installments).
-        _strong = [r"(^|_)(amount|value|revenue|gmv|sales|income|balance|total|金额|营收|收入)($|_)"]
-        explicit = [c for c in numeric_cols if _matches_any(c, ROLE_PATTERNS["metric"]) and df[c].nunique(dropna=True) > 2]
-        explicit.sort(key=lambda c: not _matches_any(c, _strong))
+        _strong = [r"(^|_)(amount|value|revenue|gmv|sales|income|balance|total|rate|score|rating|popularity|close|金额|营收|收入|净值|评分|净流入|净额|流入资金|用电量|调整后|收盘)($|_)"]
+        _secondary = [r"(^|_)(open|high|low)($|_)", r"(涨跌|涨跌幅|调整幅度|调整前)"]
+        # rank/index are usually counters; only pick them when nothing
+        # better exists (NetEase rank vs popularity, Baidu heat index).
+        _counter = [r"(^|_)(rank|index|序号)($|_)"]
+        # Constant semantic metrics still count (NetEase popularity/score
+        # are all 100 in a chart snapshot) but varying columns win ties.
+        explicit = [c for c in numeric_cols if _matches_any(c, ROLE_PATTERNS["metric"]) and df[c].nunique(dropna=True) >= 1]
+        explicit.sort(key=lambda c: (_matches_any(c, _counter), _matches_any(c, _secondary), not _matches_any(c, [r'(净流入|净额)']), df[c].nunique(dropna=True) <= 2, not _matches_any(c, _strong)))
         if explicit:
             mapping.metric = explicit[0]
             used_cols.add(mapping.metric)
@@ -353,7 +426,7 @@ class SmartSchemaMapper:
             if fallback_num:
                 # Age is a demographic attribute, rarely the analysis target
                 # when any other continuous column exists (UCI bank/police).
-                fallback_num.sort(key=lambda c: _matches_any(c, [r"(^|_)age($|_)"]))
+                fallback_num.sort(key=lambda c: (_matches_any(c, [r"(^|_)(age|rank|index|open|high|low|month)($|_)"]), not _matches_any(c, [r"(^|_)(close|average|mean)($|_)", r"(平均|均值)"])))
                 mapping.metric = fallback_num[0]
                 used_cols.add(mapping.metric)
                 mapping.confidence_notes["metric"] = f"推断数值列 `{mapping.metric}` 为分析主指标"
@@ -366,10 +439,16 @@ class SmartSchemaMapper:
             # A numeric measure whose name merely contains 商品/产品 (e.g.
             # 新建商品住宅价格指数-环比) is not an item identifier.
             if pd.api.types.is_numeric_dtype(df[col]) and not _matches_any(
-                col, [r"(^|_)(sku|spu|stock_?code|barcode|isbn|asin)($|_)", r"(商品|产品)(id|编号|编码)"]
+                col, [r"(^|_)(item|product|sku|spu|goods)(_id|id)($|_)",
+                      r"(^|_)(stock_?code|barcode|isbn|asin)($|_)", r"(商品|产品)(id|编号|编码)"]
             ):
                 continue
-            if 4 <= nunique <= max(5000, int(n_rows * 0.6)) and _matches_any(col, ROLE_PATTERNS["item_id"]):
+            # Bare `item` holding a few long descriptive labels (NBS macro
+            # indicator names) is a breakdown dimension, not a product.
+            if col.strip().lower() == "item" and nunique <= 50:
+                continue
+            _cap = n_rows if _matches_any(col, [r"(^|_)(item|product|sku|spu|goods)(_id|id)($|_)"]) else max(5000, int(n_rows * 0.6))
+            if 4 <= nunique <= _cap and _matches_any(col, ROLE_PATTERNS["item_id"]):
                 mapping.item_id = col
                 used_cols.add(col)
                 mapping.confidence_notes["item_id"] = f"自动识别商品/标的字段 `{col}` ({nunique} 项)"
@@ -381,6 +460,22 @@ class SmartSchemaMapper:
             if col in used_cols:
                 continue
             if pd.api.types.is_datetime64_any_dtype(df[col]):
+                continue
+            # Numeric category ids (Taobao category_id) are dimensions even
+            # though they end in _id; check before the identifier skip.
+            _nuniq_cat = df[col].nunique(dropna=True)
+            # Panel entity columns (OWID Entity / World Bank country) are
+            # dimensions even with 200+ values; attribution uses them for
+            # like-for-like coverage instead of summing across countries.
+            if _matches_any(col, [r"^(entity|country|country_name)$", r"^(国家|国家名称|实体)$"]) and 2 <= _nuniq_cat <= 500:
+                dims.append(col)
+                continue
+            if (
+                pd.api.types.is_numeric_dtype(df[col])
+                and _matches_any(col, [r"(^|_)(category|cat|class|type)(_id|id)?($|_)", r"(类目|分类|类别)(id|编号)?"])
+                and 2 <= _nuniq_cat <= 5000
+            ):
+                dims.append(col)
                 continue
             # Free-text / identifier columns are not breakdown dimensions
             # (poll Url/Text, comic ID, fmri subject in real datasets).

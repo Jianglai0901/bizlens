@@ -160,7 +160,14 @@ class SkillManager:
 
     def __init__(self, skills_dir: Path | str = DEFAULT_SKILLS_DIR) -> None:
         self.skills_dir = Path(skills_dir)
-        self.skills_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            self.skills_dir.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            # pip-installed layout: the repo-root skills/ dir does not exist
+            # and site-packages may be read-only. Fall back to a user dir so
+            # starter skills still work instead of crashing on import/use.
+            self.skills_dir = Path.home() / ".bizlens" / "skills"
+            self.skills_dir.mkdir(parents=True, exist_ok=True)
         self._ensure_starter_skills()
 
     def _ensure_starter_skills(self) -> None:

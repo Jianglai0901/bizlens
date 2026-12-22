@@ -158,7 +158,7 @@ def run_driver_analysis(
                 f"Strongest numeric driver for `{target_col}` is `{top_d[c_feat]}` (Spearman ρ={top_d[c_spear]:+.3f}, p{_fmt_p(float(top_d[c_pval]))})",
             )
 
-    candidate_dims = [d for d in schema.dimensions if d not in excluded]
+    candidate_dims = [d for d in schema.dimensions if d not in excluded and work[d].nunique(dropna=True) <= 50]
     if len(candidate_dims) < 3:
         for col in df.columns:
             if col not in excluded and col not in candidate_dims:

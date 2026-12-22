@@ -111,6 +111,14 @@ uv run bizlens analyze ./your_orders.csv --mapping ./mapping.json
 ### 方式二：使用标准 `pip`
 
 ```bash
+pip install lubai-bizlens
+bizlens demo --output ./demo_reports
+bizlens ui
+```
+
+从源码开发安装：
+
+```bash
 python -m venv .venv
 # Windows PowerShell:
 .\.venv\Scripts\Activate.ps1

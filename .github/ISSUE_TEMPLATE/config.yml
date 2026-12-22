@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 在线演示
+    url: https://bizlens-3h9uu3fckj4dnf9ftvxm9z.streamlit.app/
+    about: 先在演示站复现问题，再提交 Bug 报告
