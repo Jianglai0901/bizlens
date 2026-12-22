@@ -100,14 +100,30 @@ def _sanitize_frame(df: pd.DataFrame) -> pd.DataFrame:
     return out
 
 
+DEFAULT_MAX_ROWS = 200_000
+SAMPLE_SEED = 42
+
+
 def run_one_click_analysis(
     df: pd.DataFrame,
     dataset_name: str = "business_dataset",
     schema: Optional[SchemaMapping] = None,
     lang: str = "zh",
+    max_rows: Optional[int] = DEFAULT_MAX_ROWS,
 ) -> AnalysisReport:
-    """Execute end-to-end automated business analysis in the requested language ('zh' or 'en')."""
+    """Execute end-to-end automated business analysis in the requested language ('zh' or 'en').
+
+    Tables larger than ``max_rows`` are randomly sampled down to
+    ``max_rows`` with a fixed seed (reproducible). Sampling is never
+    silent: the run manifest records it and a disclosure insight is
+    prepended, because totals such as GMV then describe the sample,
+    not the full table. Pass ``max_rows=None`` to disable sampling.
+    """
     df = _sanitize_frame(df)
+    original_rows = len(df)
+    sampled = bool(max_rows and original_rows > max_rows)
+    if sampled:
+        df = df.sample(n=int(max_rows), random_state=SAMPLE_SEED).sort_index()
     active_schema = schema.validated_against(df.columns) if schema else SmartSchemaMapper.infer(df)
 
     # Unit-price tables (UCI Online Retail: Quantity x UnitPrice) have no
@@ -158,6 +174,42 @@ def run_one_click_analysis(
             all_insights.extend(section.insights)
             all_exports.update(section.actionable_exports)
 
+    if sampled:
+        disclosure = InsightCard(
+            module="数据采样说明" if lang != "en" else "Sampling Disclosure",
+            title=(
+                f"大表已采样：{original_rows:,} 行 → {len(df):,} 行"
+                if lang != "en"
+                else f"Large table sampled: {original_rows:,} → {len(df):,} rows"
+            ),
+            severity="warning",
+            finding=(
+                f"原始数据 {original_rows:,} 行超过上限 {int(max_rows):,} 行，已用固定随机种子 {SAMPLE_SEED} "
+                f"随机采样 {len(df):,} 行进行分析（可复现）。所有总量类指标（如 GMV、成交用户数、订单数）"
+                "均为样本口径，不是全量值；占比、均值、转化率等比率类指标可近似代表全量。"
+                "如需全量精确计算，请调大 max_rows 或设为 None。"
+                if lang != "en"
+                else f"The table has {original_rows:,} rows, above the {int(max_rows):,}-row limit, "
+                f"so {len(df):,} rows were randomly sampled with fixed seed {SAMPLE_SEED} (reproducible). "
+                "Totals such as GMV, buyer count and order count describe the sample, not the full table; "
+                "ratios, means and conversion rates approximate the full data. "
+                "Raise max_rows or set it to None for exact full-table results."
+            ),
+            root_cause=(
+                "大表全量分析耗时过长，采样在速度与精度之间取平衡，且口径必须明示。"
+                if lang != "en"
+                else "Full-table analysis is slow at this scale; sampling trades exact totals for speed, with the basis disclosed."
+            ),
+            action=(
+                "汇报总量时请注明样本口径，或用 --max-rows 调大上限重跑全量。"
+                if lang != "en"
+                else "State the sample basis when reporting totals, or rerun with a larger --max-rows."
+            ),
+        )
+        all_insights.insert(0, disclosure)
+        if "quality" in sections:
+            sections["quality"].insights.insert(0, disclosure)
+
     # Run manifest: enough provenance to reproduce or audit this report —
     # which data (content hash), which field mapping, which modules ran.
     data_hash = hashlib.sha256(
@@ -168,6 +220,13 @@ def run_one_click_analysis(
         "generated_at": generated_at,
         "dataset_name": dataset_name,
         "row_count": len(df),
+        "sampling": {
+            "sampled": sampled,
+            "original_rows": original_rows,
+            "sample_rows": len(df),
+            "max_rows": max_rows,
+            "seed": SAMPLE_SEED if sampled else None,
+        },
         "col_count": int(df.shape[1]),
         "columns": [str(c) for c in df.columns],
         "data_hash_sha256_prefix": data_hash,

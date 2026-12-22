@@ -1,6 +1,8 @@
 # Changelog
 
 ## Unreleased
+- 大表采样：超过 20 万行自动随机采样（固定种子可复现），manifest 记录口径，报告首条洞察明示样本口径；CLI `--max-rows` 可调，0 为全量。
+- UI 冒烟测试：Streamlit AppTest 覆盖启动、演示数据加载、下钻与导出区。
 - 定位收窄：临床/医院 Skill 移至 `skills/examples/`；README 增加在线演示、CI 徽章与验证证据。
 - 验证报告入库 `docs/VALIDATION.md`（181 份真实公开数据集）。
 - CI 增加 pandas 2.x/3.x 矩阵。
