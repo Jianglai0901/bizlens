@@ -10,6 +10,7 @@ from scipy import stats
 
 from bizlens.core.i18n import tr
 from bizlens.core.models import AnalysisSection, InsightCard, SchemaMapping
+from bizlens.core.dates import parse_datetime_series
 from bizlens.core.schema import order_funnel_stages
 
 
@@ -29,7 +30,7 @@ def run_cohort_analysis(
     ts_col = schema.timestamp
 
     work = df[[uid_col, ts_col]].copy()
-    work["_dt"] = pd.to_datetime(work[ts_col], errors="coerce", format="mixed")
+    work["_dt"] = parse_datetime_series(work[ts_col])
     work = work.dropna(subset=[uid_col, "_dt"])
     if work.empty:
         return None

@@ -9,6 +9,7 @@ import plotly.graph_objects as go
 
 from bizlens.core.i18n import tr
 from bizlens.core.models import AnalysisSection, InsightCard, SchemaMapping
+from bizlens.core.dates import parse_datetime_series
 
 
 PLOTLY_TEMPLATE = "plotly_white"
@@ -27,10 +28,11 @@ def run_attribution_analysis(
     metric_col = schema.metric
 
     work = df.copy()
-    work["_dt"] = pd.to_datetime(work[ts_col], errors="coerce", format="mixed")
+    work["_dt"] = parse_datetime_series(work[ts_col])
     work["_val"] = pd.to_numeric(work[metric_col], errors="coerce").fillna(0.0)
     work = work.dropna(subset=["_dt"])
-    if work.empty:
+    if work.empty or work["_val"].abs().sum() == 0:
+        # All-missing / all-zero metric: a trend of zeros is not a finding.
         return None
 
     span_days = (work["_dt"].max() - work["_dt"].min()).days

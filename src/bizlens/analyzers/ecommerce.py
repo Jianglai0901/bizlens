@@ -8,6 +8,7 @@ import plotly.graph_objects as go
 
 from bizlens.core.i18n import tr
 from bizlens.core.models import AnalysisSection, InsightCard, SchemaMapping
+from bizlens.core.dates import parse_datetime_series
 
 
 PLOTLY_TEMPLATE = "plotly_white"
@@ -78,7 +79,8 @@ def run_ecommerce_analysis(
     work = df.copy()
     work["_val"] = pd.to_numeric(work[schema.metric], errors="coerce").fillna(0.0)
     paid = work[work["_val"] > 0].copy()
-    if paid.empty:
+    if len(paid) < 30:
+        # RFM/Pareto on a handful of rows produces nonsense segments.
         return None
 
     tables: dict[str, pd.DataFrame] = {}
@@ -91,7 +93,7 @@ def run_ecommerce_analysis(
     kpis[tr(lang, "累计总成交额(GMV)", "Total GMV")] = f"{total_gmv:,.2f}"
 
     if can_rfm and schema.user_id and schema.timestamp:
-        paid["_dt"] = pd.to_datetime(paid[schema.timestamp], errors="coerce", format="mixed")
+        paid["_dt"] = parse_datetime_series(paid[schema.timestamp])
         paid_valid = paid.dropna(subset=["_dt", schema.user_id]).copy()
 
         has_repeat_orders = (not paid_valid.empty) and (
@@ -337,10 +339,18 @@ def run_ecommerce_analysis(
                         f"Identified {risk_cnt:,} high-value churn-risk customers ({risk_gmv_pct:.1f}% of historical GMV)",
                     ),
                     severity="warning" if risk_gmv_pct >= 15.0 else "info",
-                    finding=tr(
-                        lang,
-                        f"核心【重要价值客户】以 {vip_user_pct:.1f}% 的人数贡献了 {vip_gmv_pct:.1f}% 的总营收；同时【重要保持+重要挽留客户】共 {risk_cnt:,} 人（平均未购超过 {r_thresh:.0f} 天），历史累计贡献 {risk_gmv:,.2f}。",
-                        f"Champions ({vip_user_pct:.1f}% of users) drive {vip_gmv_pct:.1f}% of GMV, while {risk_cnt:,} high-value dormant VIPs (inactive >{r_thresh:.0f} days) represent {risk_gmv:,.2f} in at-risk historical spend.",
+                    finding=(
+                        tr(
+                            lang,
+                            f"核心【重要价值客户】以 {vip_user_pct:.1f}% 的人数贡献了 {vip_gmv_pct:.1f}% 的总营收；同时【重要保持+重要挽留客户】共 {risk_cnt:,} 人（平均未购超过 {r_thresh:.0f} 天），历史累计贡献 {risk_gmv:,.2f}。",
+                            f"Champions ({vip_user_pct:.1f}% of users) drive {vip_gmv_pct:.1f}% of GMV, while {risk_cnt:,} high-value dormant VIPs (inactive >{r_thresh:.0f} days) represent {risk_gmv:,.2f} in at-risk historical spend.",
+                        )
+                        if vip_user_pct > 0
+                        else tr(
+                            lang,
+                            f"当前暂无同时满足高频、高额、近期活跃的【重要价值客户】，客群结构偏新客/低频；【重要保持+重要挽留客户】共 {risk_cnt:,} 人，历史累计贡献 {risk_gmv:,.2f}，样本或复购深度不足时 RFM 分层仅供参考。",
+                            f"No Champions segment yet (no users are simultaneously recent, frequent, and high-spend); {risk_cnt:,} high-value dormant users represent {risk_gmv:,.2f} in historical spend. Treat RFM tiers as indicative when repeat depth is thin.",
+                        )
                     ),
                     root_cause=tr(
                         lang,

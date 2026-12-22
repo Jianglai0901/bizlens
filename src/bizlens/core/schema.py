@@ -24,7 +24,7 @@ ROLE_PATTERNS: dict[str, list[str]] = {
         r"(订单|流水|交易)(id|编号|号)?",
     ],
     "metric": [
-        r"(^|_)(gmv|amount|pay_amount|revenue|sales|price|payment|cost|spend|value|money|total|fee)($|_)",
+        r"(^|_)(gmv|amount|pay_amount|revenue|sales|price|payment|cost|spend|value|money|total|fee|charges|charge|fare)($|_)",
         r"(金额|实付|营收|销售额|成交额|总价|客单|付费|花费|收入)",
     ],
     "quantity": [
@@ -44,7 +44,7 @@ ROLE_PATTERNS: dict[str, list[str]] = {
         r"(实验组|分组|ab组|测试组|版本组)",
     ],
     "conversion_col": [
-        r"(^|_)(converted|is_converted|conversion|is_pay|is_paid|is_buy|purchased|clicked|retained)($|_)",
+        r"(^|_)(converted|is_converted|conversion|is_pay|is_paid|is_buy|purchased|clicked|retained|churn|is_churn|survived)($|_)",
         r"(是否转化|是否付费|是否购买|转化标记|是否留存)",
     ],
 }
@@ -62,7 +62,10 @@ FUNNEL_STAGE_RANK: list[tuple[int, list[str]]] = [
 
 
 def _matches_any(col: str, patterns: list[str]) -> bool:
-    col_low = col.lower().strip()
+    # Normalize separators so "Customer ID" / "Order-Date" match the same
+    # patterns as "customer_id" / "order_date".
+    col_low = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", col.strip())
+    col_low = re.sub(r"[\s\-]+", "_", col_low.lower())
     return any(re.search(pat, col_low, flags=re.IGNORECASE) for pat in patterns)
 
 

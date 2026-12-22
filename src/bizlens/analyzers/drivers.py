@@ -15,6 +15,11 @@ from bizlens.core.models import AnalysisSection, InsightCard, SchemaMapping
 PLOTLY_TEMPLATE = "plotly_white"
 
 
+def _fmt_p(p: float) -> str:
+    """p-values are never exactly 0; report the floor honestly."""
+    return "<0.001" if p < 0.001 else f"={p:.4g}"
+
+
 def run_driver_analysis(
     df: pd.DataFrame,
     schema: SchemaMapping,
@@ -138,8 +143,8 @@ def run_driver_analysis(
         kpis[tr(lang, "首要关联因子", "Top Correlated Feature")] = f"{top_d[c_feat]} (ρ={top_d[c_spear]:+.2f})"
         top_driver_msg = tr(
             lang,
-            f"数值特征中与 `{target_col}` 关联最强的是 `{top_d[c_feat]}` (Spearman ρ={top_d[c_spear]:+.3f}, p={top_d[c_pval]:.4g})",
-            f"Strongest numeric driver for `{target_col}` is `{top_d[c_feat]}` (Spearman ρ={top_d[c_spear]:+.3f}, p={top_d[c_pval]:.4g})",
+            f"数值特征中与 `{target_col}` 关联最强的是 `{top_d[c_feat]}` (Spearman ρ={top_d[c_spear]:+.3f}, p{_fmt_p(float(top_d[c_pval]))})",
+            f"Strongest numeric driver for `{target_col}` is `{top_d[c_feat]}` (Spearman ρ={top_d[c_spear]:+.3f}, p{_fmt_p(float(top_d[c_pval]))})",
         )
 
     candidate_dims = [d for d in schema.dimensions if d not in excluded]
@@ -281,14 +286,14 @@ def run_driver_analysis(
         if best_seg_pval < 0.05:
             seg_msg = tr(
                 lang,
-                f"跨维度检验显示【{best_seg_dim}】组间差异显著 (Kruskal p={best_seg_pval:.4g}){ratio_zh}",
-                f"Segment differences are statistically significant across [{best_seg_dim}] (Kruskal p={best_seg_pval:.4g}){ratio_en}",
+                f"跨维度检验显示【{best_seg_dim}】组间差异显著 (Kruskal p{_fmt_p(best_seg_pval)}){ratio_zh}",
+                f"Segment differences are statistically significant across [{best_seg_dim}] (Kruskal p{_fmt_p(best_seg_pval)}){ratio_en}",
             )
         else:
             seg_msg = tr(
                 lang,
-                f"跨维度检验未发现显著组间差异：相对差异最大的【{best_seg_dim}】Kruskal p={best_seg_pval:.4g}，未达到 0.05 显著性水平{ratio_zh}，该差距可能只是抽样波动",
-                f"No statistically significant segment differences were found: the largest relative gap, across [{best_seg_dim}], has Kruskal p={best_seg_pval:.4g}, above the 0.05 threshold{ratio_en}, so the gap may be sampling noise",
+                f"跨维度检验未发现显著组间差异：相对差异最大的【{best_seg_dim}】Kruskal p{_fmt_p(best_seg_pval)}，未达到 0.05 显著性水平{ratio_zh}，该差距可能只是抽样波动",
+                f"No statistically significant segment differences were found: the largest relative gap, across [{best_seg_dim}], has Kruskal p{_fmt_p(best_seg_pval)}, above the 0.05 threshold{ratio_en}, so the gap may be sampling noise",
             )
 
     if not tables and not figures:
