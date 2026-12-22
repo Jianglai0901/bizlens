@@ -70,6 +70,14 @@ def run_ecommerce_analysis(
     """Execute GMV formula decomposition, 8-segment RFM modeling, and Pareto 80/20 ABC analysis."""
     if not schema.metric:
         return None
+    # GMV/RFM only make sense for money-like metrics; a chart snapshot
+    # whose metric is 评论数/播放量 is not an order table (round 3 AcFun).
+    import re as _re
+    if not _re.search(
+        r"(amount|revenue|sales|gmv|pay|price|income|spend|value|金额|成交|实付|营收|销售额|收入|消费|客单|总价|付费)",
+        schema.metric, flags=_re.IGNORECASE,
+    ):
+        return None
 
     can_rfm = bool(schema.user_id and schema.timestamp and schema.metric)
     can_pareto = bool(schema.item_id and schema.metric)

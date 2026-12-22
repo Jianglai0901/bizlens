@@ -82,7 +82,7 @@ def _matches_any(col: str, patterns: list[str]) -> bool:
 # Olist payments picked `payment_sequential`, customers picked zip prefix).
 _NON_METRIC_PATTERNS = [
     r"(^|_)(year|timepoint|instant|sequential|gameorder|decimal_date)($|_)",
-    r"^(years|month|months|season)$",
+    r"^(years|month|months|season|yr|yrs)$",
     r"(^|_)(epoch|open_time|close_time)(_ms|_s)?($|_)",
     r"(^|_)(zip|zipcode|zip_code|postal|postcode|latitude|longitude|lat|lng|lon)($|_)",
     r"(name|description|title)_(length|lenght)($|_)",
@@ -348,6 +348,9 @@ class SmartSchemaMapper:
 
         for col in df.columns:
             if col in used_cols:
+                continue
+            # Count columns like 城市电话用户数 are metrics, not identifiers.
+            if re.search(r"(用户数|客户数|会员数|访客数|user_count|customer_count)$", str(col).strip(), flags=re.IGNORECASE):
                 continue
             if _matches_any(col, ROLE_PATTERNS["user_id"]) and df[col].nunique(dropna=True) >= 2:
                 mapping.user_id = col

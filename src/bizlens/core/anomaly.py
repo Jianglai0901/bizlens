@@ -37,11 +37,11 @@ def detect_anomalies(
         # Near-zero baseline (coverage-change artefacts in panel sums)
         # makes deviation % explode to billions; not a real signal.
         scale = float(np.median(np.abs(values))) or 0.0
-        if scale > 0 and abs(expected) < 0.02 * scale:
+        if scale > 0 and abs(expected) < 0.05 * scale:
             continue
         z = (values[i] - expected) / sigma
         deviation = (values[i] - expected) / abs(expected)
-        if abs(z) >= z_threshold and abs(deviation) >= min_deviation:
+        if abs(z) >= z_threshold and min_deviation <= abs(deviation) <= 10.0:
             anomalies.append(
                 {
                     "period": labels[i],

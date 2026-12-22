@@ -19,7 +19,8 @@ import re
 _LEVEL_PATTERNS = [
     r"(^|_)(close|open|high|low|price|rate|ratio|share|prevalence|temperature)($|_)",
     r"(%|per capita|per 100|per 1,000|average|mean)",
-    r"(收盘|开盘|最高价|最低价|价格|汇率|净值|利率|准备金率|调整后|占比|患病率|人均|平均|气温|温度|涨跌幅)",
+    r"(收盘|开盘|最高价|最低价|价格|汇率|净值|利率|准备金率|调整后|占比|患病率|人均|平均|气温|温度|涨跌幅|基准价|震级|指数)",
+    r"(^|_)(magnitude|vix|yield|spread|pm2_?5|aqi|concentration)($|_)",
 ]
 
 
@@ -76,7 +77,14 @@ def run_attribution_analysis(
     work["_day"] = work["_dt"].dt.date
 
     panel_col = _panel_entity_col(work, schema)
-    level_mode = _is_level_metric(metric_col) or panel_col is not None
+    # Single-observation-per-day series (FRED VIX, FX, gold benchmark,
+    # hourly air quality aggregated daily) are level series whatever the
+    # column is named: summing them across a month invents a trend.
+    _rows_per_day = work.groupby("_day").size().median() if len(work) else 0
+    _single_series = (
+        not schema.user_id and not schema.order_id and _rows_per_day <= 2
+    )
+    level_mode = _is_level_metric(metric_col) or panel_col is not None or _single_series
     agg_func = "mean" if level_mode else "sum"
     agg_zh = "均值" if level_mode else "总额"
     agg_en = "Mean" if level_mode else "Total"
@@ -91,13 +99,16 @@ def run_attribution_analysis(
         agg_dict["unique_users"] = (schema.user_id, "nunique")
 
     trend_df = work.groupby("_period", as_index=False).agg(**agg_dict).sort_values("_period").reset_index(drop=True)
+    # Periods whose metric is entirely missing produce NaN totals and
+    # "nan%" headlines; they carry no trend information.
+    trend_df = trend_df.dropna(subset=["metric_sum"]).reset_index(drop=True)
     if len(trend_df) < 2:
         return None
 
     c_pop_delta = tr(lang, "环比变化额", "PoP Delta")
     c_pop_pct = tr(lang, "环比增长率(%)", "PoP Growth (%)")
     trend_df[c_pop_delta] = trend_df["metric_sum"].diff().round(2)
-    trend_df[c_pop_pct] = (trend_df["metric_sum"].pct_change() * 100.0).round(2)
+    trend_df[c_pop_pct] = (trend_df["metric_sum"].pct_change() * 100.0).replace([np.inf, -np.inf], np.nan).round(2)
 
     median_days = float(trend_df["active_days"].median())
     curr_idx = len(trend_df) - 1
@@ -107,7 +118,11 @@ def run_attribution_analysis(
     # +791% from coverage growth alone).
     while curr_idx >= 2 and freq_zh != "日度":
         last = trend_df.iloc[curr_idx]
-        incomplete = last["active_days"] < max(2.0, median_days * 0.45)
+        # Only judge completeness when a typical period has several
+        # active days; annual data aggregated monthly has median 1 and
+        # must not walk curr_idx back to the first periods (round 3:
+        # life expectancy compared 1683 vs 1684).
+        incomplete = median_days >= 4 and last["active_days"] < median_days * 0.45
         if not incomplete and not level_mode and freq_zh == "月度":
             period_end = pd.Period(str(last["_period"]), freq="M").end_time
             incomplete = work["_dt"].max() < period_end - pd.Timedelta(days=2) and last["active_days"] < median_days * 0.9
