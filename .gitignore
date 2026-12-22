@@ -1,0 +1,35 @@
+# Python / Packaging
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+dist/
+build/
+.eggs/
+.venv/
+venv/
+ENV/
+
+# Testing / Coverage
+.pytest_cache/
+.coverage
+htmlcov/
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Generated Reports & Outputs
+outputs/
+reports/
+demo_output/
+*.tmp
+
+# Local Secrets & AI Config (never commit API keys!)
+.streamlit/secrets.toml
+.bizlens_local_config.json
+
+# Local agent symlinks
+.agents/
